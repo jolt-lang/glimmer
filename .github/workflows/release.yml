@@ -45,15 +45,17 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          # The lines under "## $TAG" (alone or followed by a space, so v0.2
-          # never matches v0.2.1), up to the next "## " heading.
-          awk -v h="## $TAG" '
+          # The lines under "## [X.Y.Z]" for tag vX.Y.Z (the heading alone or
+          # followed by a space, so [0.2] never matches [0.2.1]), up to the
+          # next "## " heading.
+          VERSION="${TAG#v}"
+          awk -v h="## [$VERSION]" '
             index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { on = 1; next }
             on && /^## / { exit }
             on { print }
           ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
           if [ ! -s notes.md ]; then
-            echo "::error::CHANGELOG.md has no non-empty \"## $TAG\" section"
+            echo "::error::CHANGELOG.md has no non-empty \"## [$VERSION]\" section"
             exit 1
           fi
 
