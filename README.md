@@ -332,10 +332,11 @@ tests in glimmer-gtk.
 
 ## Releasing
 
-`CHANGELOG.md` lists changes under `## Unreleased` as they merge. To cut a
+`CHANGELOG.md` lists changes under `## [Unreleased]` as they merge. To cut a
 release:
 
-1. In a PR, rename `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` and merge it.
+1. In a PR, move those entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading,
+   leave `## [Unreleased]` empty above it, and merge.
 2. Tag the merge commit on main and push the tag:
    `git tag -a vX.Y.Z -m vX.Y.Z <sha> && git push origin vX.Y.Z`.
 

@@ -1,10 +1,14 @@
 # Changelog
 
-All notable changes to glimmer. Dates are those of each tagged commit.
+All notable changes to this project are documented in this file.
 
-## Unreleased
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Dates are those of each tagged commit.
 
-## v0.2.2 (2026-12-11)
+## [Unreleased]
+
+## [0.2.2] - 2026-12-11
 
 ### Fixed
 
@@ -14,13 +18,13 @@ All notable changes to glimmer. Dates are those of each tagged commit.
   that skips an unchanged component also compares keys now, so a change to
   the key alone isn't skipped. (#21)
 
-## v0.2.1 (2026-11-23)
+## [0.2.1] - 2026-11-23
 
 ### Fixed
 
 - Hiccup whose `^{:key}` metadata changed is no longer skipped as unchanged. (#20)
 
-## v0.2.0 (2026-11-23)
+## [0.2.0] - 2026-11-23
 
 ### Added
 
@@ -32,13 +36,13 @@ All notable changes to glimmer. Dates are those of each tagged commit.
   unchanged subtrees are skipped, backends get the old props, and event
   handlers always call the latest render's handler.
 
-## v0.1.8 (2026-11-12)
+## [0.1.8] - 2026-11-12
 
 - README: size props are in the backend's unit.
 - A test that swapping one component for another keeps the new children's
   order. (#17)
 
-## v0.1.7 (2026-10-17)
+## [0.1.7] - 2026-10-17
 
 ### Added
 
@@ -57,13 +61,13 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 - Component subscriptions are detached eagerly, and a failed render unwinds.
 - A slot that turns from an element back into a component.
 
-## v0.1.6 (2026-10-14)
+## [0.1.6] - 2026-10-14
 
 ### Added
 
 - Tables whose views and aggregates follow each change.
 
-## v0.1.5 (2026-10-14)
+## [0.1.5] - 2026-10-14
 
 ### Added
 
@@ -73,19 +77,19 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 
 - Host atoms are recognised before the protocol is asked.
 
-## v0.1.4 (2026-10-01)
+## [0.1.4] - 2026-10-01
 
 ### Fixed
 
 - `swap!` on a ratom is atomic. (#9)
 
-## v0.1.3 (2026-09-23)
+## [0.1.3] - 2026-09-23
 
 ### Changed
 
 - `make-reaction` is public. (#8)
 
-## v0.1.2 (2026-09-22)
+## [0.1.2] - 2026-09-22
 
 ### Changed
 
@@ -95,7 +99,7 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 
 - `deref` on a ratom keeps the blocking (timeout) arity. (#7)
 
-## v0.1.1 (2026-09-07)
+## [0.1.1] - 2026-09-07
 
 ### Added
 
@@ -105,7 +109,7 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 
 - `reconcile-native!` disposes the old subtree before replacing its widget. (#5)
 
-## v0.1.0 (2026-08-13)
+## [0.1.0] - 2026-08-13
 
 ### Changed
 
@@ -119,17 +123,17 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 
 - `swap!` dropped legitimate nil arguments. (#3)
 
-## v0.0.5 (2026-07-29)
+## [0.0.5] - 2026-07-29
 
 - deps.edn tasks run `jolt`, not `joltc`.
 
-## v0.0.4 (2026-07-29)
+## [0.0.4] - 2026-07-29
 
 ### Fixed
 
 - The widget layer declares the suppressing setters its spec closures call.
 
-## v0.0.3 (2026-07-23)
+## [0.0.3] - 2026-07-23
 
 ### Added
 
@@ -138,7 +142,7 @@ All notable changes to glimmer. Dates are those of each tagged commit.
   subscriptions, so a reload keeps `defonce` state.
 - `:width-request` and `:height-request` props.
 
-## v0.0.2 (2026-07-16)
+## [0.0.2] - 2026-07-16
 
 ### Fixed
 
@@ -150,7 +154,7 @@ All notable changes to glimmer. Dates are those of each tagged commit.
 - `on-gui`, `post-to-gui` and `gui-loop-running?`, so a reactive change made
   off the main thread (from an nREPL, say) runs on the GUI loop.
 
-## v0.0.1 (2026-06-25)
+## [0.0.1] - 2026-06-25
 
 First release: reactive atoms over GTK4 through Jolt's FFI.
 
