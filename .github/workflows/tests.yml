@@ -1,5 +1,10 @@
 name: tests
-on: [push, pull_request]
+on:
+  # Branch pushes only: a version tag runs these tests through release.yml.
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
 jobs:
   test:
     runs-on: ubuntu-latest
