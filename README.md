@@ -330,6 +330,20 @@ the reconciler (positional, keyed, mount/unmount, subscription teardown) are
 covered by the headless test suite; the GTK pipeline is exercised by the smoke
 tests in glimmer-gtk.
 
+## Releasing
+
+`CHANGELOG.md` lists changes under `## Unreleased` as they merge. To cut a
+release:
+
+1. In a PR, rename `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` and merge it.
+2. Tag the merge commit on main and push the tag:
+   `git tag -a vX.Y.Z -m vX.Y.Z <sha> && git push origin vX.Y.Z`.
+
+The tag runs `.github/workflows/release.yml`: the tests run against the tagged
+commit, the tag is checked to be on main, and a GitHub release is published
+with that version's changelog section as its notes. A tag that fails makes no
+release. Fix forward and tag the next version.
+
 ## License
 
 MIT (see `LICENSE`).

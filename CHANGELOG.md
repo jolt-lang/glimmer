@@ -2,6 +2,8 @@
 
 All notable changes to glimmer. Dates are those of each tagged commit.
 
+## Unreleased
+
 ## v0.2.2 (2026-12-11)
 
 ### Fixed
