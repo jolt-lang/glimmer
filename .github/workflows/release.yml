@@ -5,7 +5,8 @@ name: release
 # build or upload. The tests run against the tagged commit first, then the tag
 # is checked to be on main, and only then is the release made, with
 # CHANGELOG.md's section for that version as its notes. A tag whose checks fail
-# makes no release; fix forward and tag the next version.
+# makes no release; fix forward and tag the next version. A tag that already
+# has a release (one made by hand) keeps it.
 #
 # README.md's "Releasing" section has the steps.
 
@@ -63,4 +64,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+        run: |
+          # A release made by hand for this tag wins: leave it as it is.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::$TAG already has a release; leaving it"
+            exit 0
+          fi
+          # If one was made by hand while this ran, the create fails but the
+          # release exists, so that's fine too.
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md ||
+            gh release view "$TAG" >/dev/null
