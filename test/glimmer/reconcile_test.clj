@@ -163,6 +163,87 @@
       (is (= "x" (:label (:props @lbl))))
       (is (not (contains? (:props @lbl) :key))))))
 
+;; A component whose whole result is a keyed component: the key on that single
+;; child decides its identity, as in reagent, so a new key mounts a fresh
+;; instance (a Form-2 outer fn runs again) and the old subtree is torn down.
+(defn- form-2-label
+  "A Form-2 component that captures `id` once, in its outer fn."
+  [id]
+  (let [text (str "id=" id)]
+    (fn [] [:label {:label text}])))
+
+(deftest a-keyed-form-2-root-remounts-when-its-key-changes
+  (let [c (container)
+        id (r/atom 1)
+        app (fn [] (let [i @id] ^{:key i} [form-2-label i]))]
+    (ui/mount c :box [app])
+    (let [before (mock/ids c)]
+      (is (= ["id=1"] (labels c)))
+      (reset! id 2)
+      (is (= ["id=2"] (labels c)) "the outer fn ran again for the new key")
+      (is (not= before (mock/ids c)) "a new key, a new widget"))))
+
+(deftest a-key-in-the-props-map-also-remounts
+  ;; [f {:key k} ...]: a key-only map is dropped before f is called
+  (let [c (container)
+        id (r/atom 1)
+        app (fn [] (let [i @id] [form-2-label {:key i} i]))]
+    (ui/mount c :box [app])
+    (is (= ["id=1"] (labels c)))
+    (reset! id 2)
+    (is (= ["id=2"] (labels c)))))
+
+(deftest an-unchanged-key-keeps-the-form-2-instance
+  (let [c (container)
+        outer-runs (atom 0)
+        tick (r/atom 0)
+        inner (fn [] (swap! outer-runs inc) (fn [] [:label {:label "x"}]))
+        app (fn [] @tick ^{:key :same} [inner])]
+    (ui/mount c :box [app])
+    (let [before (mock/ids c)]
+      (swap! tick inc)
+      (is (= 1 @outer-runs) "the outer fn ran only on mount")
+      (is (= before (mock/ids c)) "the same widget"))))
+
+(deftest a-key-changed-with-the-same-args-is-not-skipped
+  (let [c (container)
+        outer-runs (atom 0)
+        gen (r/atom 0)
+        inner (fn [] (swap! outer-runs inc) (fn [] [:label {:label "x"}]))
+        app (fn [] ^{:key @gen} [inner])]
+    (ui/mount c :box [app])
+    (swap! gen inc)
+    (is (= 2 @outer-runs) "the new key mounted a fresh instance")))
+
+(deftest a-key-change-resets-stateful-form-2-children-below
+  (let [c (container)
+        id (r/atom 1)
+        child (fn [] (let [n (r/atom 0)] (fn [] [:label {:label (str "n=" @n)
+                                                         :n n}])))
+        wrapper (fn [] [:vbox {} [child]])
+        app (fn [] (with-meta [wrapper] {:key @id}))]
+    (ui/mount c :box [app])
+    (let [n-atom (fn [] (:n (:props @(only-child (only-child c)))))]
+      (reset! (n-atom) 5)
+      (is (= ["n=5"] (labels (only-child c))))
+      (reset! id 2)
+      (is (= ["n=0"] (labels (only-child c))) "the child below got fresh state"))))
+
+(deftest the-old-instance-stops-listening-after-a-key-change
+  (let [c (container)
+        id (r/atom 1)
+        shared (r/atom 0)
+        renders (atom {})
+        inner (fn [i] (fn [] (swap! renders update i (fnil inc 0))
+                        [:label {:label (str i ":" @shared)}]))
+        app (fn [] (let [i @id] ^{:key i} [inner i]))]
+    (ui/mount c :box [app])
+    (reset! id 2)
+    (let [old-renders (get @renders 1)]
+      (swap! shared inc)
+      (is (= ["2:1"] (labels c)))
+      (is (= old-renders (get @renders 1)) "the disposed instance didn't re-render"))))
+
 ;; A keyed component that renders nil contributes no widget, so a reorder of its
 ;; parent's children must skip that slot — both as the widget to move and as the
 ;; predecessor of the next one. Passing the slot through would hand the backend

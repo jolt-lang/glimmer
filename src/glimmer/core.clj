@@ -17,6 +17,8 @@
   when the tag matches (props re-applied) and replaced when it doesn't; surplus
   children are removed and new ones appended. When any child carries a :key,
   children match by key, and the unkeyed ones by kind and order among themselves.
+  A key on a component's single result is its identity too: a new key mounts a
+  fresh instance.
   A component whose invocation is = to its last render, and a native element
   whose hiccup is, are skipped by their parent's pass. Components are transparent — they
   produce no widget of their own, just expand to native elements — but each one
@@ -808,12 +810,29 @@
    (reconcile-comp! parent-widget parent-tag v inst-atom ctx false))
   ([parent-widget parent-tag v inst-atom ctx rerender?]
    (let [cur @inst-atom]
-     (when-not (and (not rerender?) (= :comp (:type cur)) (= v (:rendered cur)))
+     (when-not (and (not rerender?) (= :comp (:type cur)) (hiccup= v (:rendered cur)))
        (swap! inst-atom #(when % (dissoc % :rendered)))
        (reconcile-comp-render! parent-widget parent-tag v inst-atom ctx)
        (swap! inst-atom #(if (and % (= :comp (:type %)) (identical? v (:v %)))
                            (assoc % :rendered v)
                            %))))))
+
+(defn- remount-on-new-key!
+  "When the component instance in `inst-atom` last rendered an invocation with a
+  different key than `v`, tear it down so `v` mounts fresh, as in reagent: the
+  key is the instance's identity. This matters for a component's single result,
+  which never goes through keyed child-list matching; without it a Form-2 child
+  kept its cached render fn, and the old outer fn's captured values, across a
+  key change. Disposes before removing and resetting, as the native -> comp
+  branch of reconcile-comp-render! does."
+  [parent-widget parent-tag v inst-atom]
+  (let [cur @inst-atom]
+    (when (and (= :comp (:type cur))
+               (contains? cur :v)
+               (not= (child-key v) (child-key (:v cur))))
+      (dispose-tree! inst-atom)
+      (destroy-inst! inst-atom parent-widget parent-tag)
+      (reset! inst-atom {:children [(atom nil)]}))))
 
 (defn- reconcile-comp-render!
   "Render the component invocation `v` into `inst-atom`; see reconcile-comp!."
@@ -827,6 +846,7 @@
                  (let [m (dissoc (first raw) :key)]
                    (if (seq m) (cons m (rest raw)) (rest raw)))
                  raw))
+        _ (remount-on-new-key! parent-widget parent-tag v inst-atom)
         cur @inst-atom
         cached-render-fn (when (= f (first (:v cur))) (:render-fn cur))]
     ;; native -> comp: a component has no widget of its own, so a native element

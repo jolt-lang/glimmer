@@ -221,6 +221,11 @@ in the same order among them. A header and footer around a keyed list keep their
 widgets while the rows move. Keys that repeat within one list fall back to
 positional matching.
 
+A key also works on a component's single result. When a component returns
+`^{:key id} [child id]` and the key changes, the old child is torn down and a
+fresh one mounted: a Form-2 child's outer fn runs again, and component-local
+state below it starts over. With the key unchanged, the child keeps its instance.
+
 ## Event handlers
 
 Props named `:on-*` whose value is a function are event handlers. A backend

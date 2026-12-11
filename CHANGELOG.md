@@ -1,0 +1,158 @@
+# Changelog
+
+All notable changes to glimmer. Dates are those of each tagged commit.
+
+## Unreleased
+
+### Fixed
+
+- A component whose whole result is a keyed component now remounts that
+  child when its key changes, as reagent does. Before, a keyed Form-2 child
+  kept its cached render fn and the values its outer fn captured. The check
+  that skips an unchanged component also compares keys now, so a change to
+  the key alone isn't skipped. (#21)
+
+## v0.2.1 (2026-11-23)
+
+### Fixed
+
+- Hiccup whose `^{:key}` metadata changed is no longer skipped as unchanged. (#20)
+
+## v0.2.0 (2026-11-23)
+
+### Added
+
+- `glimmer.backend/changed-props`, for backends that implement `:patch-props!`.
+
+### Changed
+
+- Reconciling works like a morph: a list can mix keyed and unkeyed children,
+  unchanged subtrees are skipped, backends get the old props, and event
+  handlers always call the latest render's handler.
+
+## v0.1.8 (2026-11-12)
+
+- README: size props are in the backend's unit.
+- A test that swapping one component for another keeps the new children's
+  order. (#17)
+
+## v0.1.7 (2026-10-17)
+
+### Added
+
+- An explicit root lifecycle for backends: `:run-lifecycle` with `:mount!`,
+  `:unmount!` and `:abandon!` callbacks, `:dispose!` for a widget the core
+  created but couldn't attach, and `glimmer.core/abandon!`. `mount!` returns
+  the mounted root, as `mount-root!` did.
+
+### Changed
+
+- Late widgets are placed in slot order, and a keyed reorder moves only the
+  rows that were displaced. Needs Jolt 0.8.22.
+
+### Fixed
+
+- Component subscriptions are detached eagerly, and a failed render unwinds.
+- A slot that turns from an element back into a component.
+
+## v0.1.6 (2026-10-14)
+
+### Added
+
+- Tables whose views and aggregates follow each change.
+
+## v0.1.5 (2026-10-14)
+
+### Added
+
+- Capture of the cells a computation reads.
+
+### Fixed
+
+- Host atoms are recognised before the protocol is asked.
+
+## v0.1.4 (2026-10-01)
+
+### Fixed
+
+- `swap!` on a ratom is atomic. (#9)
+
+## v0.1.3 (2026-09-23)
+
+### Changed
+
+- `make-reaction` is public. (#8)
+
+## v0.1.2 (2026-09-22)
+
+### Changed
+
+- Relicensed under MIT.
+
+### Fixed
+
+- `deref` on a ratom keeps the blocking (timeout) arity. (#7)
+
+## v0.1.1 (2026-09-07)
+
+### Added
+
+- The `IReactiveCell` protocol, for swappable ratom backends. (#4)
+
+### Fixed
+
+- `reconcile-native!` disposes the old subtree before replacing its widget. (#5)
+
+## v0.1.0 (2026-08-13)
+
+### Changed
+
+- The GTK backend moved out into glimmer-gtk.
+
+### Added
+
+- `:scroll-top` on `:scrolled`.
+
+### Fixed
+
+- `swap!` dropped legitimate nil arguments. (#3)
+
+## v0.0.5 (2026-07-29)
+
+- deps.edn tasks run `jolt`, not `joltc`.
+
+## v0.0.4 (2026-07-29)
+
+### Fixed
+
+- The widget layer declares the suppressing setters its spec closures call.
+
+## v0.0.3 (2026-07-23)
+
+### Added
+
+- The app boots on the main thread without blocking the REPL.
+- `reload!`, for hot reload from the REPL. Unmount tears down a tree's
+  subscriptions, so a reload keeps `defonce` state.
+- `:width-request` and `:height-request` props.
+
+## v0.0.2 (2026-07-16)
+
+### Fixed
+
+- A Form-1 child that read its own reactives re-rendered with the args it got
+  on mount. The watcher now reads the latest invocation.
+
+### Added
+
+- `on-gui`, `post-to-gui` and `gui-loop-running?`, so a reactive change made
+  off the main thread (from an nREPL, say) runs on the GUI loop.
+
+## v0.0.1 (2026-06-25)
+
+First release: reactive atoms over GTK4 through Jolt's FFI.
+
+- Hiccup views with layout props and runtime enum resolution.
+- Keyed list reconciliation, including keyed component rows.
+- A Pango markup helper, and `:markup` that takes hiccup.
+- Extensible widget and signal registries.
