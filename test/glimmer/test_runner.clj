@@ -23,7 +23,9 @@
   (let [namespaces '[glimmer.ratom-test glimmer.ratom-protocol-test glimmer.table-test
                      glimmer.backend-test glimmer.core-test glimmer.reconcile-test
                      glimmer.subscription-test glimmer.lifecycle-test
-                     glimmer.placement-test]]
+                     glimmer.placement-test glimmer.re-frame.interceptor-test
+                     glimmer.re-frame.events-test glimmer.re-frame.router-test
+                     glimmer.re-frame.subs-test glimmer.re-frame-test]]
     ;; A namespace that fails to load registers no tests, so run-tests alone
     ;; would report it as a clean run; count it as a failure.
     (let [load-errors (count (for [ns namespaces

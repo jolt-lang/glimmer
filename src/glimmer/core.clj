@@ -748,14 +748,16 @@
                         (swap! inst-atom assoc :watcher w :disposed disposed
                                :subscription-scope (r/watch-scope w)) w))
           scope (:subscription-scope @inst-atom)
-          _ (r/clear-subscriptions! scope)
-          hiccup (binding [r/*current-watcher* watcher r/*watch-scope* scope]
-                   (if cached-render-fn
-                     (cached-render-fn)                       ; Form-2: cached render fn
-                     (let [result (apply f args)]             ; first invocation
-                       (if (fn? result)
-                         (do (swap! inst-atom assoc :type :comp :render-fn result) (result))
-                         result))))]                          ; Form-1: hiccup, used directly
+          hiccup (r/refresh-subscriptions!
+                  scope
+                  (fn []
+                    (binding [r/*current-watcher* watcher r/*watch-scope* scope]
+                      (if cached-render-fn
+                        (cached-render-fn)                     ; Form-2: cached render fn
+                        (let [result (apply f args)]           ; first invocation
+                          (if (fn? result)
+                            (do (swap! inst-atom assoc :type :comp :render-fn result) (result))
+                            result))))))]                      ; Form-1: hiccup, used directly
       (reconcile-el! parent-widget parent-tag hiccup child-atom ctx))))
 
 (defn- reconcile-el!

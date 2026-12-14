@@ -189,3 +189,75 @@
         (r/capture (fn [] @a)))
       (reset! a 2)
       (is (= 1 @fired)))))
+
+
+(deftest reaction-drops-stale-dynamic-dependencies
+  (let [choose-a (atom true) a (atom 1) b (atom 2)
+        r (r/make-reaction #(deref (if @choose-a a b)))]
+    (reset! choose-a false)
+    (is (= 2 @r))
+    (is (empty? @(:watches a)))
+    (is (= 1 (count @(:watches b))))))
+
+(deftest auto-dispose-detaches-only-after-last-watcher
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})
+        w1 (fn [_]) w2 (fn [_])]
+    (binding [r/*current-watcher* w1] @r)
+    (binding [r/*current-watcher* w2] @r)
+    (r/unwatch! r w1)
+    (is (= 1 (count @(:watches source))))
+    (r/unwatch! r w2)
+    (is (empty? @(:watches source)))))
+
+(deftest removing-unknown-watcher-does-not-auto-dispose
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})]
+    (r/unwatch! r (fn [_]))
+    (is (= 1 (count @(:watches source))))
+    (is (= 2 @r))))
+
+(deftest failed-initial-reaction-cleans-up-dependencies
+  (let [source (atom 1)]
+    (is (thrown? Exception
+                 (r/make-reaction #(do @source (throw (ex-info "boom" {}))))))
+    (is (empty? @(:watches source)))))
+
+(deftest failed-recompute-keeps-old-and-new-dependencies-until-retry
+  (let [choose-a (atom true) a (atom 1) b (atom 2)
+        fail? (clojure.core/atom false)
+        r (r/make-reaction
+           #(let [v (if @choose-a @a @b)]
+              (if @fail? (throw (ex-info "boom" {})) v)))]
+    (reset! fail? true)
+    (is (thrown? Exception (reset! choose-a false)))
+    (is (= 1 (count @(:watches a))))
+    (is (= 1 (count @(:watches b))))
+    (reset! fail? false)
+    (reset! b 3)
+    (is (= 3 @r))
+    (is (empty? @(:watches a)))
+    (is (= 1 (count @(:watches b))))))
+
+
+(deftest explicit-dispose-runs-hooks-once-and-keeps-last-value
+  (let [source (atom 1) r (r/make-reaction #(inc @source))
+        seen (clojure.core/atom [])]
+    (r/add-on-dispose! r #(swap! seen conj :first))
+    (r/add-on-dispose! r #(swap! seen conj :second))
+    (r/dispose! r)
+    (r/dispose! r)
+    (is (= [:first :second] @seen))
+    (is (r/disposed? r))
+    (is (empty? @(:watches source)))
+    (reset! source 5)
+    (is (= 2 @r))))
+
+(deftest disposed-auto-reaction-reports-its-state
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})
+        w (fn [_])]
+    (binding [r/*current-watcher* w] @r)
+    (r/unwatch! r w)
+    (is (r/disposed? r))
+    (is (= 2 @r))))
