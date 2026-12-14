@@ -11,11 +11,19 @@
 (defn cache-lookup [query-v]
   (get @query->reaction query-v))
 
-(defn clear-subscription-cache! []
-  (doseq [[_ reaction] @query->reaction]
-    (r/dispose! reaction))
-  (when (seq @query->reaction)
-    (events/warn! "subscription cache is not empty after clearing"))
+(defn clear-subscription-cache!
+  "Dispose every cached subscription. A disposal hook that throws does not stop
+  the others; the first error is rethrown once all are disposed."
+  []
+  (let [error (reduce (fn [error [_ reaction]]
+                        (let [e (try (r/dispose! reaction) nil
+                                     (catch Throwable e e))]
+                          (or error e)))
+                      nil
+                      @query->reaction)]
+    (when (seq @query->reaction)
+      (events/warn! "subscription cache is not empty after clearing"))
+    (when error (throw error)))
   nil)
 
 (defn clear-sub
@@ -137,8 +145,10 @@
                               pairs)
               (throw (ex-info "reg-sub expects :<- query-vector pairs"
                               {:query-id query-id :inputs input-args})))
+            ;; Built now, as the subscription is constructed, not lazily on
+            ;; first read inside the reaction body.
             (fn [_ _]
-              (map (fn [[_ query-v]] (subscribe query-v)) pairs))))]
+              (mapv (fn [[_ query-v]] (subscribe query-v)) pairs))))]
     [inputs-fn computation-fn]))
 
 (defn reg-sub [query-id & args]

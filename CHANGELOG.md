@@ -29,6 +29,18 @@ Dates are those of each tagged commit.
 - A component re-render keeps the watches of cells it reads again, instead of
   dropping them all first, so a subscription it still uses is not disposed in
   between. (#27)
+- A `reg-event-db` or `reg-event-fx` handler registered without interceptors
+  runs without the interceptor chain, about twice as fast, with the same
+  coeffects, effect order and error data. Handlers with interceptors,
+  `reg-event-ctx`, a replaced `:db` coeffect and `handle` keep the chain. (#28)
+- Multiple subscription inputs arrive as a vector, from an input fn or `:<-`
+  pairs, and `:<-` inputs are subscribed when the subscription is built. (#28)
+
+### Fixed
+
+- `dispose!` runs every disposal hook, including hooks registered while it
+  runs, before rethrowing the first error. `clear-subscription-cache!`
+  likewise disposes every subscription past a failing hook. (#28)
 
 ## [0.2.2] - 2026-12-11
 
