@@ -69,7 +69,7 @@
 (defn map-signals [f signals]
   (cond
     (satisfies? r/IReactiveCell signals) (f signals)
-    (sequential? signals) (map f signals)
+    (sequential? signals) (mapv f signals)
     (map? signals) (map-vals f signals)
     :else (throw (ex-info "subscription inputs must be a cell, sequence or map"
                           {:signals signals}))))

@@ -329,3 +329,35 @@
     (binding [r/*current-watcher* (fn [_] (reset! b @a))] @a)
     (reset! a 5)
     (is (= 10 @doubled))))
+
+
+(deftest dispose-runs-all-hooks-and-rethrows-first-error
+  (let [r (r/make-reaction (constantly 1))
+        seen (clojure.core/atom [])
+        first-error (ex-info "first disposal failure" {:hook 1})
+        second-error (ex-info "second disposal failure" {:hook 2})]
+    (r/add-on-dispose! r (fn []
+                           (swap! seen conj :first)
+                           (throw first-error)))
+    (r/add-on-dispose! r (fn []
+                           (swap! seen conj :second)
+                           (throw second-error)))
+    (r/add-on-dispose! r #(swap! seen conj :third))
+    (let [error (try (r/dispose! r) nil (catch Throwable e e))]
+      (is (identical? first-error error)))
+    (is (= [:first :second :third] @seen))
+    (r/dispose! r)
+    (is (= [:first :second :third] @seen))))
+
+(deftest dispose-drains-hooks-registered-during-disposal
+  (let [r (r/make-reaction (constantly 1))
+        seen (clojure.core/atom [])]
+    (r/add-on-dispose!
+     r
+     (fn []
+       (swap! seen conj :outer)
+       (r/add-on-dispose! r #(swap! seen conj :inner))))
+    (r/add-on-dispose! r #(swap! seen conj :after))
+    (r/dispose! r)
+    (is (= #{:outer :inner :after} (set @seen)))
+    (is (= 3 (count @seen)))))
