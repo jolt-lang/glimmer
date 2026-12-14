@@ -123,32 +123,58 @@
 (defn- flatten-interceptors [interceptors]
   (vec (remove nil? (flatten interceptors))))
 
-(defn- -reg-event [id interceptors handler->interceptor handler]
-  (register-handler
-   :event id
-   (flatten-interceptors
-    [inject-db do-fx interceptors (handler->interceptor handler)])))
+(defn- -reg-event [id interceptors handler->interceptor handler kind]
+  (let [custom (flatten-interceptors interceptors)
+        chain (flatten-interceptors
+               [inject-db do-fx custom (handler->interceptor handler)])]
+    (register-handler
+     :event id
+     (if (and (empty? custom) (#{:db :fx} kind))
+       (with-meta chain {::plain-handler handler ::handler-kind kind})
+       chain))))
 
 (defn reg-event-db
   ([id handler] (reg-event-db id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/db-handler->interceptor handler)))
+   (-reg-event id interceptors i/db-handler->interceptor handler :db)))
 
 (defn reg-event-fx
   ([id handler] (reg-event-fx id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/fx-handler->interceptor handler)))
+   (-reg-event id interceptors i/fx-handler->interceptor handler :fx)))
 
 (defn reg-event-ctx
   ([id handler] (reg-event-ctx id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/ctx-handler->interceptor handler)))
+   (-reg-event id interceptors i/ctx-handler->interceptor handler :ctx)))
 
 (defn clear-event
   ([] (clear-handlers :event))
   ([id] (clear-handlers :event id)))
 
 (def ^:dynamic *handling* nil)
+
+(defn- plain-error [error interceptor direction event-v]
+  (ex-info (str "Interceptor Exception: " (ex-message error))
+           {:interceptor interceptor :direction direction :event-v event-v}
+           error))
+
+(defn- execute-plain! [kind handler event-v]
+  (let [effects (try
+                  (case kind
+                    :db {:db (handler @db/app-db event-v)}
+                    :fx (handler {:db @db/app-db
+                                  :event event-v
+                                  :original-event event-v}
+                                 event-v))
+                  (catch Exception error
+                    (throw (plain-error error
+                                        (if (= :db kind) :db-handler :fx-handler)
+                                        :before event-v))))]
+    (try
+      (run-effects! effects)
+      (catch Exception error
+        (throw (plain-error error :do-fx :after event-v))))))
 
 (defn handle [event-v]
   (when-not (and (vector? event-v) (seq event-v))
@@ -159,7 +185,10 @@
         (throw (ex-info "dispatch-sync cannot run inside an event handler; use dispatch"
                         {:current-event *handling* :event event-v}))
         (binding [*handling* event-v]
-          (i/execute event-v interceptors)))
+          (let [{::keys [plain-handler handler-kind]} (meta interceptors)]
+            (if plain-handler
+              (execute-plain! handler-kind plain-handler event-v)
+              (i/execute event-v interceptors)))))
       nil)))
 
 (declare schedule-pending!)

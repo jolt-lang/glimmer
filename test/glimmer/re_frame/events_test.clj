@@ -150,3 +150,36 @@
       (dispatch-sync [::event])
       (is (= value @db/app-db))
       (is (= [value :observed] @seen)))))
+
+
+(deftest plain-events-bypass-general-interceptor-execution
+  (events/reg-event-db ::plain-db (fn [db _] (assoc db :db true)))
+  (events/reg-event-fx ::plain-fx (fn [_ _] {:db {:fx true}}))
+  (events/reg-event-db ::custom
+                       [(i/->interceptor :id :custom)]
+                       (fn [db _] db))
+  (with-redefs [i/execute (fn [_ _] (throw (ex-info "general path" {})))]
+    (is (nil? (dispatch-sync [::plain-db])))
+    (is (= {:db true} @db/app-db))
+    (is (nil? (dispatch-sync [::plain-fx])))
+    (is (= {:fx true} @db/app-db))
+    (is (thrown-with-msg? Exception #"general path"
+                          (dispatch-sync [::custom])))))
+
+(deftest plain-handler-errors-preserve-interceptor-context
+  (let [cause (ex-info "handler failed" {:source :test})
+        failing (fn [_ _] (throw cause))
+        error-for (fn [interceptors]
+                    (events/reg-event-db ::failing interceptors failing)
+                    (try
+                      (dispatch-sync [::failing])
+                      nil
+                      (catch Exception e e)))
+        plain-error (error-for nil)
+        general-error (error-for [(i/->interceptor :id :identity)])]
+    (is (= (select-keys (ex-data plain-error) [:interceptor :direction :event-v])
+           (select-keys (ex-data general-error) [:interceptor :direction :event-v])))
+    (is (= {:interceptor :db-handler :direction :before :event-v [::failing]}
+           (select-keys (ex-data plain-error) [:interceptor :direction :event-v])))
+    (is (identical? cause (ex-cause plain-error)))
+    (is (identical? cause (ex-cause general-error)))))
