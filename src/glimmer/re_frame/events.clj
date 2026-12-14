@@ -70,7 +70,8 @@
                 (do (warn! "no cofx handler registered for" id)
                     context))))))
 
-(reg-cofx :db #(assoc % :db @db/app-db))
+(def initial-db-coeffect (fn [coeffects] (assoc coeffects :db @db/app-db)))
+(reg-cofx :db initial-db-coeffect)
 (def inject-db (inject-cofx :db))
 
 (declare dispatch)
@@ -123,26 +124,30 @@
 (defn- flatten-interceptors [interceptors]
   (vec (remove nil? (flatten interceptors))))
 
-(defn- -reg-event [id interceptors handler->interceptor handler]
-  (register-handler
-   :event id
-   (flatten-interceptors
-    [inject-db do-fx interceptors (handler->interceptor handler)])))
+(defn- -reg-event [id interceptors handler->interceptor handler kind]
+  (let [custom (flatten-interceptors interceptors)
+        chain (flatten-interceptors
+               [inject-db do-fx custom (handler->interceptor handler)])]
+    (register-handler
+     :event id
+     (if (and (empty? custom) (#{:db :fx} kind))
+       (with-meta chain {::plain-handler handler ::handler-kind kind})
+       chain))))
 
 (defn reg-event-db
   ([id handler] (reg-event-db id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/db-handler->interceptor handler)))
+   (-reg-event id interceptors i/db-handler->interceptor handler :db)))
 
 (defn reg-event-fx
   ([id handler] (reg-event-fx id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/fx-handler->interceptor handler)))
+   (-reg-event id interceptors i/fx-handler->interceptor handler :fx)))
 
 (defn reg-event-ctx
   ([id handler] (reg-event-ctx id nil handler))
   ([id interceptors handler]
-   (-reg-event id interceptors i/ctx-handler->interceptor handler)))
+   (-reg-event id interceptors i/ctx-handler->interceptor handler :ctx)))
 
 (defn clear-event
   ([] (clear-handlers :event))
@@ -150,7 +155,32 @@
 
 (def ^:dynamic *handling* nil)
 
-(defn handle [event-v]
+(defn- plain-error [error interceptor direction event-v]
+  (ex-info (str "Interceptor Exception: " (ex-message error))
+           {:interceptor interceptor :direction direction :event-v event-v}
+           error))
+
+(defn- execute-plain! [kind handler event-v]
+  (let [effects (try
+                  (case kind
+                    :db {:db (handler @db/app-db event-v)}
+                    :fx (handler {:db @db/app-db
+                                  :event event-v
+                                  :original-event event-v}
+                                 event-v))
+                  (catch Exception error
+                    (throw (plain-error error
+                                        (if (= :db kind) :db-handler :fx-handler)
+                                        :before event-v))))]
+    (try
+      (run-effects! effects)
+      (catch Exception error
+        (throw (plain-error error :do-fx :after event-v))))))
+
+(defn- original-db-coeffect? []
+  (identical? initial-db-coeffect (get-handler :cofx :db)))
+
+(defn- handle* [event-v allow-fast-path?]
   (when-not (and (vector? event-v) (seq event-v))
     (throw (ex-info "dispatch requires a non-empty event vector" {:event event-v})))
   (let [event-id (first event-v)]
@@ -159,14 +189,23 @@
         (throw (ex-info "dispatch-sync cannot run inside an event handler; use dispatch"
                         {:current-event *handling* :event event-v}))
         (binding [*handling* event-v]
-          (i/execute event-v interceptors)))
+          (let [{::keys [plain-handler handler-kind]} (meta interceptors)]
+            (if (and allow-fast-path? plain-handler (original-db-coeffect?))
+              (execute-plain! handler-kind plain-handler event-v)
+              (i/execute event-v interceptors)))))
       nil)))
+
+(defn handle [event-v]
+  (handle* event-v false))
+
+(defn- dispatch-event! [event-v]
+  (handle* event-v true))
 
 (declare schedule-pending!)
 
 (defn dispatch-sync [event-v]
   (try
-    (handle event-v)
+    (dispatch-event! event-v)
     (finally
       ;; Events the handler dispatched were queued without scheduling a drain,
       ;; so that they run after this handler finishes rather than inside it.
@@ -219,7 +258,7 @@
   (let [[batch _] (swap-vals! event-queue (constantly []))]
     (try
       (doseq [event batch]
-        (handle event))
+        (dispatch-event! event))
       (catch Throwable error
         (purge-event-queue)
         (throw error))

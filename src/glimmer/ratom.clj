@@ -416,11 +416,18 @@
 
 (defn- drain-dispose-hooks!
   [r]
-  (loop []
+  (loop [first-error nil]
     (let [[hooks _] (swap-vals! (:dispose-hooks r) (constantly []))]
-      (when (seq hooks)
-        (doseq [f hooks] (f))
-        (recur)))))
+      (if (seq hooks)
+        (recur (reduce (fn [error f]
+                         (try
+                           (f)
+                           error
+                           (catch Throwable e
+                             (or error e))))
+                       first-error hooks))
+        (when first-error
+          (throw first-error))))))
 
 (defn add-on-dispose!
   "Register f to run once when reaction r is disposed. If r is already

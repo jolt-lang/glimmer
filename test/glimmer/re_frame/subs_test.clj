@@ -350,3 +350,33 @@
     (is (= 3 @current))
     (events/dispatch-sync [::shrink])
     (is (= 9 @current))))
+
+
+(deftest multiple-input-signals-are-vectors
+  (reset! db/app-db {:a 1 :b 2})
+  (subs/reg-sub :a (fn [db _] (:a db)))
+  (subs/reg-sub :b (fn [db _] (:b db)))
+  (subs/reg-sub :explicit-shape
+                (fn [_ _] [(subs/subscribe [:a]) (subs/subscribe [:b])])
+                (fn [inputs _]
+                  {:vector? (vector? inputs) :values inputs}))
+  (subs/reg-sub :sugar-shape :<- [:a] :<- [:b]
+                (fn [inputs _]
+                  {:vector? (vector? inputs) :values inputs}))
+  (is (= {:vector? true :values [1 2]} @(subs/subscribe [:explicit-shape])))
+  (is (= {:vector? true :values [1 2]} @(subs/subscribe [:sugar-shape]))))
+
+(deftest clearing-the-cache-disposes-past-a-failing-hook
+  (subs/reg-sub :a (fn [db _] (:a db)))
+  (subs/reg-sub :b (fn [db _] (:b db)))
+  (let [a (subs/subscribe [:a])
+        b (subs/subscribe [:b])
+        failure (ex-info "hook failed" {})]
+    (r/add-on-dispose! a #(throw failure))
+    (r/add-on-dispose! b #(throw failure))
+    (let [error (try (subs/clear-subscription-cache!) nil (catch Throwable e e))]
+      (is (identical? failure error)))
+    (is (r/disposed? a))
+    (is (r/disposed? b))
+    (is (empty? @subs/query->reaction))
+    (is (empty? @(:watches db/app-db)))))
