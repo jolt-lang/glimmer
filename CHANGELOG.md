@@ -8,6 +8,8 @@ Dates are those of each tagged commit.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-14
+
 ### Added
 
 - `glimmer.re-frame`: re-frame's events, effects, coeffects, interceptors and
