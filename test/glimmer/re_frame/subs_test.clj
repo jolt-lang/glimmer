@@ -261,3 +261,92 @@
     (is (identical? @first-result (subs/cache-lookup [:a])))
     (subs/clear-subscription-cache!)
     (is (empty? @(:watches db/app-db)))))
+
+(deftest one-argument-signal-fn
+  ;; ClojureScript lets a one-argument signal fn ignore re-frame's second
+  ;; argument; Jolt needs the call adapted.
+  (reset! db/app-db {:items {1 {:name "one"} 2 {:name "two"}}})
+  (subs/reg-sub :item (fn [db [_ id]] (get-in db [:items id])))
+  (subs/reg-sub :item-name
+                (fn [[_ id]] (subs/subscribe [:item id]))
+                (fn [item _] (:name item)))
+  (is (= "one" @(subs/subscribe [:item-name 1])))
+  (is (= "two" @(subs/subscribe [:item-name 2]))))
+
+(deftest two-argument-signal-fn-receives-query-and-nil
+  (let [args (atom nil)]
+    (subs/reg-sub :a (fn [db _] (:a db)))
+    (subs/reg-sub :b
+                  (fn [query-v dynamic-v]
+                    (reset! args [query-v dynamic-v])
+                    (subs/subscribe [:a]))
+                  (fn [a _] a))
+    (reset! db/app-db {:a 1})
+    (is (= 1 @(subs/subscribe [:b :x])))
+    (is (= [[:b :x] nil] @args))))
+
+(deftest arity-error-inside-a-signal-fn-is-not-masked
+  (subs/reg-sub :broken
+                (fn [_ _] ((fn [x] x) 1 2))
+                (fn [v _] v))
+  (is (thrown? clojure.lang.ArityException (subs/subscribe [:broken]))))
+
+(deftest repl-subscription-follows-later-swaps
+  ;; Ported from re-frame's subs_test.clj test-reg-sub-clj-repl.
+  (subs/reg-sub :a-sub (fn [db _] (:a db)))
+  (subs/reg-sub :b-sub (fn [db _] (:b db)))
+  (subs/reg-sub :a-b-sub
+                (fn [_ _] [(subs/subscribe [:a-sub]) (subs/subscribe [:b-sub])])
+                (fn [[a b] _] {:a a :b b}))
+  (let [test-sub (subs/subscribe [:a-b-sub])]
+    (reset! db/app-db {:a 1 :b 2})
+    (is (= {:a 1 :b 2} @test-sub))
+    (swap! db/app-db assoc :b 3)
+    (is (= {:a 1 :b 3} @test-sub))))
+
+(deftest arrow-sugar-with-non-fn-computations
+  ;; Ported from re-frame's subs_test.cljs test-sub-macros-->.
+  (subs/reg-sub :a-sub :-> :a)
+  (subs/reg-sub :b-sub :-> :b)
+  (subs/reg-sub :c-sub :-> :c)
+  (subs/reg-sub :d-sub :-> :d)
+  (subs/reg-sub :d-first-sub :<- [:d-sub] :-> first)
+  (subs/reg-sub :e-first-sub :-> (comp first :e))
+  (subs/reg-sub :c-foo?-sub :<- [:c-sub] :-> #{:foo})
+  (subs/reg-sub :a-b-sub :<- [:a-sub] :<- [:b-sub] :-> (partial zipmap [:a :b]))
+  (let [test-sub (subs/subscribe [:a-b-sub])
+        test-sub-c (subs/subscribe [:c-foo?-sub])
+        test-sub-d (subs/subscribe [:d-first-sub])
+        test-sub-e (subs/subscribe [:e-first-sub])]
+    (is (= nil @test-sub-c))
+    (reset! db/app-db {:a 1 :b 2 :c :foo :d [1 2] :e [3 4]})
+    (is (= {:a 1 :b 2} @test-sub))
+    (is (= :foo @test-sub-c))
+    (is (= 1 @test-sub-d))
+    (is (= 3 @test-sub-e))))
+
+(deftest diamond-subscription-is-glitch-free
+  (let [seen (atom [])]
+    (reset! db/app-db {:n 1})
+    (subs/reg-sub :x (fn [db _] (:n db)))
+    (subs/reg-sub :y (fn [db _] (* 10 (:n db))))
+    (subs/reg-sub :sum :<- [:x] :<- [:y]
+                  (fn [[x y] _] (swap! seen conj [x y]) (+ x y)))
+    (let [sum (subs/subscribe [:sum])]
+      (is (= 11 @sum))
+      (reset! seen [])
+      (reset! db/app-db {:n 2})
+      (is (= [[2 20]] @seen))
+      (is (= 22 @sum)))))
+
+(deftest event-shrinking-a-collection-does-not-fail-a-dependent-query
+  (reset! db/app-db {:items [1 2 3] :idx 2})
+  (subs/reg-sub :items :-> :items)
+  (subs/reg-sub :idx :-> :idx)
+  (subs/reg-sub :current :<- [:items] :<- [:idx]
+                (fn [[items idx] _] (nth items idx)))
+  (events/reg-event-db ::shrink (fn [_ _] {:items [9] :idx 0}))
+  (let [current (subs/subscribe [:current])]
+    (is (= 3 @current))
+    (events/dispatch-sync [::shrink])
+    (is (= 9 @current))))

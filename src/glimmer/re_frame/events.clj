@@ -162,8 +162,16 @@
           (i/execute event-v interceptors)))
       nil)))
 
+(declare schedule-pending!)
+
 (defn dispatch-sync [event-v]
-  (handle event-v)
+  (try
+    (handle event-v)
+    (finally
+      ;; Events the handler dispatched were queued without scheduling a drain,
+      ;; so that they run after this handler finishes rather than inside it.
+      (when-not *handling*
+        (schedule-pending!))))
   nil)
 
 
@@ -183,20 +191,29 @@
       (reset! scheduled? false)
       (throw error))))
 
-(defn dispatch [event]
-  (when-not (and (vector? event) (seq event))
-    (throw (ex-info "dispatch requires a non-empty event vector" {:event event})))
-  (swap! event-queue conj event)
-  (when (compare-and-set! scheduled? false true)
-    (schedule-drain!))
-  nil)
-
-(defn finish-drain! []
-  (reset! scheduled? false)
+(defn- schedule-pending!
+  "Schedule a drain when events are queued and no drain is scheduled."
+  []
   (when (and (seq @event-queue)
              (compare-and-set! scheduled? false true))
     (schedule-drain!))
   nil)
+
+(defn dispatch [event]
+  (when-not (and (vector? event) (seq event))
+    (throw (ex-info "dispatch requires a non-empty event vector" {:event event})))
+  (swap! event-queue conj event)
+  ;; Inside a handler (or a render a handler's effects caused) the event only
+  ;; queues: with an inline scheduler a drain here would run the child inside
+  ;; its parent. dispatch-sync and drain-queue! schedule it once the handler
+  ;; returns.
+  (when-not *handling*
+    (schedule-pending!))
+  nil)
+
+(defn finish-drain! []
+  (reset! scheduled? false)
+  (schedule-pending!))
 
 (defn drain-queue! []
   (let [[batch _] (swap-vals! event-queue (constantly []))]

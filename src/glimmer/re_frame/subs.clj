@@ -77,6 +77,34 @@
 (defn deref-input-signals [signals]
   (map-signals deref signals))
 
+(defn- arity-exception? [error]
+  (instance? clojure.lang.ArityException error))
+
+(defn- signal-fn
+  "Adapt a user input-signals fn to the (query-v dynamic-v) call reg-sub makes.
+  re-frame calls it with two arguments, which ClojureScript lets a one-argument
+  fn ignore; on Jolt that is an arity error. Clojure cannot ask a fn its arity,
+  so the first call that fails with an ArityException is retried with the query
+  vector alone, and the arity that worked is remembered."
+  [f]
+  (let [arity (atom nil)]
+    (fn [query-v dynamic-v]
+      (case @arity
+        1 (f query-v)
+        2 (f query-v dynamic-v)
+        (let [[result error] (try [(f query-v dynamic-v) nil]
+                                  (catch Throwable e [nil e]))]
+          (cond
+            (nil? error) (do (reset! arity 2) result)
+            (not (arity-exception? error)) (throw error)
+            :else (let [result (try (f query-v)
+                                    ;; One argument failed too: the first error
+                                    ;; came from inside f, so report it.
+                                    (catch Throwable e
+                                      (if (arity-exception? e) (throw error) (throw e))))]
+                    (reset! arity 1)
+                    result)))))))
+
 (defn- sugar [query-id & args]
   (let [[op f :as computation] (take-last 2 args)
         [input-args computation-fn]
@@ -97,7 +125,7 @@
               (when-not (fn? inputs-fn)
                 (throw (ex-info "reg-sub expects an input signals function"
                                 {:query-id query-id :inputs inputs-fn})))
-              inputs-fn)
+              (signal-fn inputs-fn))
           2 (let [[marker query-v] input-args]
               (when-not (and (= :<- marker) (vector? query-v))
                 (throw (ex-info "reg-sub expects :<- followed by a query vector"

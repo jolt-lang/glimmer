@@ -163,3 +163,13 @@
       (i/execute [:event]
                  [(inject-db {:a 1 :b 2}) interceptor])
       (is (= 1 @calls)))))
+
+(deftest two-level-path-grafts-nil-db
+  ;; Ported from re-frame's interceptor_test.cljs test-two-level-path.
+  (let [p (i/path [:1 :2])
+        before ((:before p) (i/assoc-coeffect {} :db {:1 {:2 :target}}))]
+    (is (= :target (i/get-coeffect before :db)))
+    (is (= {:1 {:2 :4}}
+           (-> before (i/assoc-effect :db :4) ((:after p)) (i/get-effect :db))))
+    (is (= {:1 {:2 nil}}
+           (-> before (i/assoc-effect :db nil) ((:after p)) (i/get-effect :db))))))

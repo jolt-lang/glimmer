@@ -261,3 +261,71 @@
     (r/unwatch! r w)
     (is (r/disposed? r))
     (is (= 2 @r))))
+
+(deftest diamond-reaction-computes-once-from-consistent-inputs
+  ;; x and y both derive from n; sum reads both. A change to n must not run sum
+  ;; with a new x and an old y.
+  (let [n (atom 1)
+        x (reaction @n)
+        y (reaction (* 10 @n))
+        seen (clojure.core/atom [])
+        sum (reaction (let [a @x b @y]
+                        (swap! seen conj [a b])
+                        (+ a b)))]
+    (reset! seen [])
+    (reset! n 2)
+    (is (= [[2 20]] @seen) "sum recomputes once, never from [2 10]")
+    (is (= 22 @sum))))
+
+(deftest diamond-reaction-never-sees-a-broken-invariant
+  (let [db (atom {:items [1 2 3] :idx 2})
+        items (reaction (:items @db))
+        idx (reaction (:idx @db))
+        current (reaction (nth @items @idx))]
+    (is (= 3 @current))
+    (reset! db {:items [9] :idx 0})
+    (is (= 9 @current))))
+
+(deftest watchers-run-once-after-the-graph-is-stable
+  (let [n (atom 1)
+        x (reaction @n)
+        y (reaction (* 10 @n))
+        sum (reaction (+ @x @y))
+        seen (clojure.core/atom [])
+        w (fn [_] (swap! seen conj [@x @y @sum]))]
+    (binding [r/*current-watcher* w] @x @y @sum)
+    (reset! n 2)
+    (is (= [[2 20 22]] @seen)
+        "a watcher on several cells of one change runs once, seeing settled values")))
+
+(deftest unchanged-intermediate-reaction-skips-downstream-work
+  (let [n (atom 1)
+        runs (clojure.core/atom 0)
+        parity (reaction (mod @n 2))
+        label (reaction (swap! runs inc) (str @parity))
+        fired (clojure.core/atom 0)]
+    (binding [r/*current-watcher* (fn [_] (swap! fired inc))] @label)
+    (reset! n 3)
+    (is (= 1 @runs))
+    (is (zero? @fired))
+    (reset! n 4)
+    (is (= 2 @runs))
+    (is (= 1 @fired))
+    (is (= "0" @label))))
+
+(deftest failed-reaction-retries-on-next-read
+  (let [n (atom 1)
+        fail? (clojure.core/atom false)
+        r (reaction (if @fail? (throw (ex-info "boom" {})) @n))]
+    (reset! fail? true)
+    (is (thrown? Exception (reset! n 2)))
+    (reset! fail? false)
+    (is (= 2 @r) "a reaction left dirty by a failure recomputes when read")))
+
+(deftest a-watcher-that-writes-starts-its-own-propagation
+  (let [a (atom 1)
+        b (atom 0)
+        doubled (reaction (* 2 @b))]
+    (binding [r/*current-watcher* (fn [_] (reset! b @a))] @a)
+    (reset! a 5)
+    (is (= 10 @doubled))))

@@ -142,3 +142,16 @@
     (run! deref fs)
     (is (= (reduce + (vals @tb)) @total))
     (is (= (into {} (filter (fn [[_ v]] (even? v))) @tb) @evens))))
+
+(deftest reaction-over-two-aggregates-settles-once
+  ;; One put updates both aggregates; a reaction reading both must not compute
+  ;; from a new sum and an old count.
+  (let [tb (t/table {:a 1})
+        total (t/aggregate tb (t/sum-of identity))
+        n (t/aggregate tb t/count-of)
+        seen (clojure.core/atom [])
+        avg (r/reaction (let [s @total c @n] (swap! seen conj [s c]) (/ s c)))]
+    (reset! seen [])
+    (t/put! tb :b 3)
+    (is (= [[4 2]] @seen))
+    (is (= 2 @avg))))

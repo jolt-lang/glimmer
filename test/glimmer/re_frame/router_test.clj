@@ -170,3 +170,61 @@
       (is (false? @events/scheduled?))
       (events/purge-event-queue)
       (reset! db/app-db {}))))
+
+(deftest dispatch-sync-fx-dispatch-cascade-with-inline-scheduler
+  ;; Ported from re-frame's router_test dispatch-sync-fx-dispatch-cascade-test.
+  ;; With no backend scheduler the child drains inline, but only once the parent
+  ;; handler has finished.
+  (let [order (atom [])]
+    (events/reg-event-fx ::cascade-parent
+                         (fn [_ _]
+                           (swap! order conj :parent)
+                           {:fx [[:dispatch [::cascade-child]]]}))
+    (events/reg-event-db ::cascade-child
+                         (fn [db _]
+                           (swap! order conj :child)
+                           (assoc db ::child-ran? true)))
+    (is (nil? (events/dispatch-sync [::cascade-parent])))
+    (is (true? (::child-ran? @db/app-db)))
+    (is (= [:parent :child] @order))
+    (is (empty? @events/event-queue))
+    (is (false? @events/scheduled?))))
+
+(deftest inline-cascade-runs-each-generation-after-its-parent
+  (events/reg-event-fx ::countdown
+                       (fn [{:keys [db]} [_ n]]
+                         (cond-> {:db (update db ::seen (fnil conj []) n)}
+                           (pos? n) (assoc :dispatch-n [[::countdown (dec n)]
+                                                        [::tick n]]))))
+  (events/reg-event-db ::tick (fn [db [_ n]] (update db ::seen conj [:tick n])))
+  (events/dispatch [::countdown 2])
+  (is (= [2 1 [:tick 2] 0 [:tick 1]] (::seen @db/app-db))))
+
+(deftest dispatch-inside-a-handler-does-not-drain-inside-it
+  (let [during (atom nil)]
+    (events/reg-event-db ::child (fn [db _] (assoc db ::child true)))
+    (events/reg-event-db ::parent
+                         (fn [db _]
+                           (events/dispatch [::child])
+                           (reset! during (::child @db/app-db))
+                           db))
+    (events/dispatch-sync [::parent])
+    (is (nil? @during))
+    (is (true? (::child @db/app-db)))))
+
+(deftest dispatching-from-many-threads-onto-a-ui-thread
+  ;; Ported from re-frame's router_test dispatching-race-condition-469-test,
+  ;; with a scheduler that runs drains on a single worker thread.
+  (let [executor (java.util.concurrent.Executors/newSingleThreadExecutor)
+        p (promise)]
+    (try
+      (b/register! (assoc mock/backend :schedule #(.execute executor %)))
+      (events/reg-event-db ::test (fn [db [_ i]] (update db ::test (fnil conj []) i)))
+      (events/reg-fx ::promise (fn [{:keys [p val]}] (deliver p val)))
+      (events/reg-event-fx ::sentinel (fn [_ [_ p val]] {::promise {:p p :val val}}))
+      (is (nil? (dotimes [i 1000] (events/dispatch [::test i]))))
+      (is (nil? (events/dispatch [::sentinel p ::done])))
+      (is (= ::done (deref p 5000 ::timed-out)))
+      (is (= (range 1000) (::test @db/app-db)))
+      (finally
+        (.shutdown executor)))))
