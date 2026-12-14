@@ -19,3 +19,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+Portions of the glimmer.re-frame namespaces are adapted from re-frame
+(https://github.com/day8/re-frame).
+
+Copyright (c) 2015-2021 Michael Thompson
+
+The MIT License and permission notice above apply to those portions.

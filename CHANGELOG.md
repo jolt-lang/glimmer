@@ -8,6 +8,28 @@ Dates are those of each tagged commit.
 
 ## [Unreleased]
 
+### Added
+
+- `glimmer.re-frame`: re-frame's events, effects, coeffects, interceptors and
+  cached subscriptions on Glimmer reactions, with FIFO dispatch through the
+  backend scheduler. Adapted from re-frame (MIT). (#27)
+- Reactions can auto-dispose when their last watcher goes (`make-reaction`
+  with `{:auto-dispose? true}`), with `dispose!`, `disposed?` and
+  `add-on-dispose!`. (#27)
+- `glimmer.ratom/batch` and `notify-watchers!`, for custom cells that want
+  glitch-free propagation. (#27)
+
+### Changed
+
+- Reactions update glitch-free. A change marks the reactions downstream of it,
+  then each one recomputes after its inputs, once per change, so a reaction
+  never computes from a mix of old and new values. Watchers such as component
+  re-renders run after the graph has settled. A reaction no longer reports the
+  cells its body reads to an enclosing `capture`. (#27)
+- A component re-render keeps the watches of cells it reads again, instead of
+  dropping them all first, so a subscription it still uses is not disposed in
+  between. (#27)
+
 ## [0.2.2] - 2026-12-11
 
 ### Fixed

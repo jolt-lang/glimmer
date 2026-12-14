@@ -55,7 +55,8 @@
       (-reset! [this v] ...)                 ; persist v, notify watchers on change, return v
       (-add-watch! [_ w] ...)                ; register watcher fn w
       (-remove-watch! [_ w] ...)             ; unregister watcher fn w
-      (-notify-watches! [this] ...))         ; call each watcher with this cell
+      (-notify-watches! [this]               ; call each watcher with this cell,
+        (notify-watchers! this watches)))    ; deferring components until reactions settle
 
   A watcher is a fn of one argument — the cell that fired. Read-only cells
   (reactions) signal by throwing from -reset!."
@@ -77,6 +78,114 @@
 ;; cell kinds each extend IReactiveCell below. Keyword lookup (:state, :watches,
 ;; :src, :path, :f, :trigger) keeps working because records are maps.
 
+;; --- glitch-free propagation -------------------------------------------------
+;; A change is delivered in two phases. Marking: the changed cell's propagating
+;; watchers (reaction triggers and cursor links) run at once and mark each
+;; downstream reaction :dirty (a direct input changed) or :check (an input
+;; reaction may have changed), computing nothing. Stabilizing: each marked
+;; reaction is brought up to date, pulling its input reactions first. A reaction
+;; therefore never computes from a mix of old and new inputs, and one reachable
+;; along two paths (a diamond) computes once. Every other watcher, such as a
+;; component re-render, is deferred until the graph is stable and called once.
+;; A cell that notifies its watchers directly (a custom IReactiveCell) still
+;; works: each reaction trigger opens a batch of its own when none is open.
+(def ^:dynamic ^:private *batch* nil)
+
+(defn- propagating
+  "Mark watcher fn f as part of the reactive graph: it runs during marking
+  rather than being deferred until the graph is stable."
+  [f]
+  (with-meta f {::propagates true}))
+
+(defn- propagating? [w] (boolean (::propagates (meta w))))
+
+(declare update-if-necessary!)
+
+;; A batch belongs to the thread that opened it (*batch* is a binding), so its
+;; collections are plain mutable ones. A reaction records the batch that marked
+;; it in its own marked-in cell, which spares hashing a record per mark.
+(defn- new-batch []
+  {:marked (java.util.ArrayList.)
+   :deferred (java.util.ArrayList.)
+   :deferred-seen (java.util.IdentityHashMap.)})
+
+(defn- deliver-watch!
+  "Call watcher w with cell, or defer it to the end of the open batch."
+  [w cell]
+  (if (or (nil? *batch*) (propagating? w))
+    (w cell)
+    (let [{:keys [deferred deferred-seen]} *batch*]
+      (when-not (.containsKey deferred-seen w)
+        (.put deferred-seen w true)
+        (.add deferred [w cell])))))
+
+(defn- stabilize!
+  "Bring every reaction marked in batch up to date. Returns the first error."
+  [batch]
+  (let [marked (:marked batch)]
+    ;; The list can grow while it is walked: a recompute may mark a reaction.
+    (loop [i 0 error nil]
+      (if (< i (.size marked))
+        (let [e (try (update-if-necessary! (.get marked i)) nil
+                     (catch Throwable e e))]
+          (recur (inc i) (or error e)))
+        (do (dotimes [j (.size marked)]
+              (host-reset! (:marked-in (.get marked j)) nil))
+            error)))))
+
+(defn- run-deferred!
+  "Call each deferred watcher once. Returns the first error."
+  [batch]
+  (let [deferred (:deferred batch)]
+    (when-not (.isEmpty deferred)
+      (reduce (fn [error [w cell]]
+                (let [e (try (w cell) nil (catch Throwable e e))]
+                  (or error e)))
+              nil
+              (vec deferred)))))
+
+(defn- with-batch
+  "Run f inside a propagation batch, opening one when none is open. The batch
+  that opens stabilizes the graph, then runs deferred watchers outside it, so a
+  watcher that writes a cell starts a batch of its own. The first error from f,
+  a reaction or a watcher is rethrown once everything has run."
+  [f]
+  (if *batch*
+    (f)
+    (let [batch (new-batch)
+          error (binding [*batch* batch]
+                  (let [e (try (f) nil (catch Throwable e e))]
+                    (or e (stabilize! batch))))
+          error (let [e (run-deferred! batch)] (or error e))]
+      (when error (throw error))
+      nil)))
+
+(defn- notify-all! [cell watches]
+  (let [ws (host-deref watches)]
+    (cond
+      (empty? ws) nil
+      ;; Nothing downstream is a reaction or cursor, and no batch is open: there
+      ;; is no graph to stabilize, so the watchers run directly.
+      (and (nil? *batch*)
+           (not (reduce (fn [_ w] (if (propagating? w) (reduced true) false)) false ws)))
+      (doseq [w ws] (w cell))
+      :else (with-batch #(doseq [w ws] (deliver-watch! w cell))))))
+
+(defn batch
+  "Run f as one propagation: reactions marked by the writes in f settle once,
+  after f returns, and watchers such as component re-renders run after that.
+  For a custom IReactiveCell whose single write notifies several cells. Nested
+  calls join the open batch. Rethrows the first error once everything ran."
+  [f]
+  (with-batch f))
+
+(defn notify-watchers!
+  "Deliver a change of cell to the watcher fns held in the host atom watches.
+  A custom IReactiveCell calls this from -notify-watches! so that reactions
+  update glitch-free and other watchers run once the graph has settled."
+  [cell watches]
+  (notify-all! cell watches))
+
 (defrecord RAtom [state watches]
   IReactiveCell
   (-value [_] (host-deref state))
@@ -87,9 +196,7 @@
       v))
   (-add-watch! [_ w] (host-swap! watches clojure.core/conj w))
   (-remove-watch! [_ w] (host-swap! watches clojure.core/disj w))
-  (-notify-watches! [this]
-    (doseq [w (host-deref watches)]
-      (w this)))
+  (-notify-watches! [this] (notify-all! this watches))
   IAtomicSwap
   (-swap! [this f]
     (let [[old new] (swap-vals! state f)]
@@ -105,9 +212,7 @@
   (-reset! [_ v] (-reset! src (assoc-in (-value src) path v)))
   (-add-watch! [_ w] (host-swap! watches clojure.core/conj w))
   (-remove-watch! [_ w] (host-swap! watches clojure.core/disj w))
-  (-notify-watches! [this]
-    (doseq [w (host-deref watches)]
-      (w this)))
+  (-notify-watches! [this] (notify-all! this watches))
   IAtomicSwap
   (-swap! [_ f]
     (if (satisfies? IAtomicSwap src)
@@ -116,15 +221,26 @@
         (-reset! src (assoc-in (-value src) path v))
         v))))
 
-(defrecord Reaction [f state watches trigger]
+(declare dispose!)
+
+;; status is :clean (value current), :check (an input reaction may have
+;; changed) or :dirty (an input changed). Reading a reaction that is not clean
+;; brings it up to date first.
+(defrecord Reaction [f state watches trigger deps dispose-hooks auto-dispose? disposed? status marked-in]
   IReactiveCell
-  (-value [_] (host-deref state))
+  (-value [this]
+    (when-not (identical? :clean (host-deref status))
+      (with-batch #(update-if-necessary! this)))
+    (host-deref state))
   (-reset! [this _] (throw (ex-info "a reaction is read-only" {:cell this})))
-  (-add-watch! [_ w] (host-swap! watches clojure.core/conj w))
-  (-remove-watch! [_ w] (host-swap! watches clojure.core/disj w))
-  (-notify-watches! [this]
-    (doseq [w (host-deref watches)]
-      (w this))))
+  (-add-watch! [_ w]
+    (when-not (host-deref disposed?)
+      (host-swap! watches clojure.core/conj w)))
+  (-remove-watch! [this w]
+    (let [[old new] (swap-vals! watches disj w)]
+      (when (and auto-dispose? (contains? old w) (empty? new))
+        (dispose! this))))
+  (-notify-watches! [this] (notify-all! this watches)))
 
 ;; Every @ in the process comes through deref below once this namespace has
 ;; loaded, most of them on plain host atoms. satisfies? costs about seven times
@@ -150,6 +266,24 @@
       (host-reset! (:cells scope) #{})
       (doseq [cell cells] (-remove-watch! cell (:watcher scope)))))
   nil)
+
+(defn refresh-subscriptions!
+  "Run f with a fresh cell set for scope, then detach only cells the refresh
+  did not read. Existing watches stay in place during the refresh, preventing
+  transient last-watcher disposal of cells that are read again."
+  [scope f]
+  (if-not scope
+    (f)
+    (let [cell-atom (:cells scope)
+          previous (host-deref cell-atom)]
+      (host-reset! cell-atom #{})
+      (try
+        (f)
+        (finally
+          (let [current (host-deref cell-atom)]
+            (doseq [cell previous
+                    :when (not (contains? current cell))]
+              (-remove-watch! cell (:watcher scope)))))))))
 
 ;; Bound by `capture` to a fn of one cell, called for every reactive cell
 ;; dereffed. Independent of *current-watcher*: capture only observes which cells
@@ -177,6 +311,17 @@
     (-remove-watch! r w))
   nil)
 
+(defn- dependency-capture
+  [outer]
+  (let [seen  (clojure.core/atom #{})
+        cells (clojure.core/atom [])]
+    {:cells cells
+     :record (fn [r]
+               (when-not (contains? (host-deref seen) r)
+                 (host-swap! seen conj r)
+                 (host-swap! cells conj r))
+               (when outer (outer r)))}))
+
 (defn capture
   "Run (f) and return [result cells]: f's value and the reactive cells it
   dereffed, each once, in the order first read. Watcher registration is
@@ -187,14 +332,7 @@
   result, and on a later hit re-read them (@ re-subscribes the current
   watcher) and compare their values with the ones the result was built from."
   [f]
-  (let [seen   (clojure.core/atom #{})
-        cells  (clojure.core/atom [])
-        outer  *on-deref*
-        record (fn [r]
-                 (when-not (contains? (host-deref seen) r)
-                   (host-swap! seen conj r)
-                   (host-swap! cells conj r))
-                 (when outer (outer r)))
+  (let [{:keys [cells record]} (dependency-capture *on-deref*)
         result (binding [*on-deref* record] (f))]
     [result (host-deref cells)]))
 
@@ -268,35 +406,167 @@
         c (->Cursor root full-path (clojure.core/atom #{}))]
     ;; Link cursor -> source: when the source changes, fire the cursor's own
     ;; watchers so components that read this cursor re-render.
-    (-add-watch! root (fn [_] (notify! c)))
+    (-add-watch! root (propagating (fn [_] (notify! c))))
     c))
 
-(defn- recompute! [r]
-  ;; Run the reaction body under *current-watcher* so every reactive it derefs
-  ;; registers this recompute as a watcher; recompute fires (and re-tracks) when
-  ;; any dependency later changes.
-  (binding [*current-watcher* (host-deref (:trigger r))]
-    (let [old (host-deref (:state r))
-          new ((:f r))]
-      (host-reset! (:state r) new)
-      (when (not= old new)
-        (notify! r)))))
+(defn disposed?
+  "True when a reaction has been disposed. Non-reactions return false."
+  [r]
+  (boolean (and (instance? Reaction r) (host-deref (:disposed? r)))))
+
+(defn- drain-dispose-hooks!
+  [r]
+  (loop []
+    (let [[hooks _] (swap-vals! (:dispose-hooks r) (constantly []))]
+      (when (seq hooks)
+        (doseq [f hooks] (f))
+        (recur)))))
+
+(defn add-on-dispose!
+  "Register f to run once when reaction r is disposed. If r is already
+  disposed, run f immediately."
+  [r f]
+  (host-swap! (:dispose-hooks r) conj f)
+  (when (disposed? r)
+    (drain-dispose-hooks! r))
+  nil)
+
+(defn dispose!
+  "Detach a reaction from its dependencies and downstream watches, then run
+  its disposal hooks once. Idempotent; the last computed value remains
+  readable."
+  [r]
+  (when (and (instance? Reaction r)
+             (compare-and-set! (:disposed? r) false true))
+    (doseq [cell (host-deref (:deps r))]
+      (-remove-watch! cell (host-deref (:trigger r))))
+    (host-reset! (:deps r) #{})
+    (host-reset! (:watches r) #{})
+    (drain-dispose-hooks! r))
+  nil)
+
+(defn- reconcile-dependencies!
+  [r cells successful?]
+  (let [old (host-deref (:deps r))
+        new (set cells)
+        retained (if successful? new (into old new))]
+    (host-reset! (:deps r) retained)
+    (doseq [cell old
+            :when (not (contains? retained cell))]
+      (-remove-watch! cell (host-deref (:trigger r))))))
+
+(defn- recompute!
+  "Run r's body and store its value. Must run inside a batch; notifies r's
+  watchers when the value changed."
+  [r]
+  (if (disposed? r)
+    (host-reset! (:status r) :clean)
+    ;; The body's reads are r's own dependencies; they are not reported to an
+    ;; enclosing capture, which sees r itself when r is dereffed.
+    (let [{:keys [cells record]} (dependency-capture nil)]
+      (try
+        ;; Run the reaction body under *current-watcher* so every reactive it
+        ;; derefs registers this stable trigger fn as a watcher.
+        (let [old (host-deref (:state r))
+              new (binding [*current-watcher* (host-deref (:trigger r))
+                            *on-deref* record]
+                    ((:f r)))]
+          (host-reset! (:state r) new)
+          (reconcile-dependencies! r (host-deref cells) true)
+          ;; Clean before notifying: a downstream trigger reads a clean source as
+          ;; a real change (:dirty) and a marked one as a possible change (:check).
+          (host-reset! (:status r) :clean)
+          (when (not= old new)
+            (notify! r))
+          new)
+        (catch Throwable error
+          (host-reset! (:status r) :dirty)
+          (reconcile-dependencies! r (host-deref cells) false)
+          (throw error))))))
+
+
+(defn- mark!
+  "Record in the open batch that r's inputs changed (:dirty) or may have
+  changed (:check), propagating :check to reactions downstream of r."
+  [r level]
+  (when-not (host-deref (:disposed? r))
+    (let [status (:status r)
+          old (host-deref status)
+          marked (:marked *batch*)
+          seen? (identical? *batch* (host-deref (:marked-in r)))]
+      ;; Raise the status, never lower it: :clean < :check < :dirty.
+      (when (or (identical? :dirty level) (identical? :clean old))
+        (host-reset! status level))
+      ;; A reaction already brought up to date in this batch is queued again.
+      (when (or (not seen?) (identical? :clean old))
+        (.add marked r))
+      (when-not seen?
+        (host-reset! (:marked-in r) *batch*)
+        (let [ws (host-deref (:watches r))]
+          (when (pos? (count ws))
+            (doseq [w ws :when (propagating? w)]
+              (w r))))))))
+
+(defn- update-if-necessary!
+  "Bring r up to date: a :check reaction first updates its input reactions and
+  recomputes only if one of them changed; a :dirty one recomputes."
+  [r]
+  (let [status (:status r)]
+    (cond
+      (host-deref (:disposed? r)) (host-reset! status :clean)
+
+      (identical? :check (host-deref status))
+      (do (loop [deps (seq (host-deref (:deps r)))]
+            (when (and deps (identical? :check (host-deref status)))
+              (let [d (first deps)]
+                (when (and (reaction? d)
+                           (not (identical? :clean (host-deref (:status d)))))
+                  (update-if-necessary! d)))
+              (recur (next deps))))
+          (if (identical? :dirty (host-deref status))
+            (recompute! r)
+            (host-reset! status :clean)))
+
+      (identical? :dirty (host-deref status)) (recompute! r)))
+  nil)
+
+(defn- trigger-for
+  "The single watcher fn r registers on each of its dependencies."
+  [r]
+  (propagating
+   (fn [src]
+     (with-batch
+       #(mark! r (if (and (reaction? src)
+                          (not (identical? :clean (host-deref (:status src)))))
+                   :check
+                   :dirty))))))
 
 ;; Public: the `reaction` macro expands to a call of it in the caller's namespace,
 ;; where a private var is refused (as on the JVM).
 (defn make-reaction
   "A read-only derived cell whose value is (f). f is run immediately and again
   whenever a reactive cell it derefs changes. Other components can subscribe to
-  a reaction just like any reactive (read it with @ during render)."
-  [f]
-  (let [r (->Reaction f (clojure.core/atom nil)
-                      (clojure.core/atom #{}) (clojure.core/atom nil))]
-    ;; One stable watcher fn per reaction, reused on every recompute so a reaction
-    ;; registers exactly one watch per dependency. A fresh closure per recompute
-    ;; would grow the dep watch set every change -> runaway render storm.
-    (host-reset! (:trigger r) (fn [_] (recompute! r)))
-    (recompute! r)
-    r))
+  a reaction just like any reactive (read it with @ during render).
+
+  With {:auto-dispose? true}, removing the last external watcher disposes the
+  reaction and detaches its dependencies. Ordinary reactions remain persistent."
+  ([f] (make-reaction f {}))
+  ([f {:keys [auto-dispose?]}]
+   (let [r (->Reaction f (clojure.core/atom nil)
+                       (clojure.core/atom #{}) (clojure.core/atom nil)
+                       (clojure.core/atom #{}) (clojure.core/atom [])
+                       (boolean auto-dispose?) (clojure.core/atom false)
+                       (clojure.core/atom :dirty) (clojure.core/atom nil))]
+     ;; One stable watcher fn per reaction, reused on every recompute so a reaction
+     ;; registers exactly one watch per dependency. A fresh closure per recompute
+     ;; would grow the dep watch set every change -> runaway render storm.
+     (host-reset! (:trigger r) (trigger-for r))
+     (try
+       (with-batch #(recompute! r))
+       r
+       (catch Throwable error
+         (dispose! r)
+         (throw error))))))
 
 (defmacro reaction
   "A read-only derived cell whose value is the (re)computed `body`. body is run

@@ -189,3 +189,143 @@
         (r/capture (fn [] @a)))
       (reset! a 2)
       (is (= 1 @fired)))))
+
+
+(deftest reaction-drops-stale-dynamic-dependencies
+  (let [choose-a (atom true) a (atom 1) b (atom 2)
+        r (r/make-reaction #(deref (if @choose-a a b)))]
+    (reset! choose-a false)
+    (is (= 2 @r))
+    (is (empty? @(:watches a)))
+    (is (= 1 (count @(:watches b))))))
+
+(deftest auto-dispose-detaches-only-after-last-watcher
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})
+        w1 (fn [_]) w2 (fn [_])]
+    (binding [r/*current-watcher* w1] @r)
+    (binding [r/*current-watcher* w2] @r)
+    (r/unwatch! r w1)
+    (is (= 1 (count @(:watches source))))
+    (r/unwatch! r w2)
+    (is (empty? @(:watches source)))))
+
+(deftest removing-unknown-watcher-does-not-auto-dispose
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})]
+    (r/unwatch! r (fn [_]))
+    (is (= 1 (count @(:watches source))))
+    (is (= 2 @r))))
+
+(deftest failed-initial-reaction-cleans-up-dependencies
+  (let [source (atom 1)]
+    (is (thrown? Exception
+                 (r/make-reaction #(do @source (throw (ex-info "boom" {}))))))
+    (is (empty? @(:watches source)))))
+
+(deftest failed-recompute-keeps-old-and-new-dependencies-until-retry
+  (let [choose-a (atom true) a (atom 1) b (atom 2)
+        fail? (clojure.core/atom false)
+        r (r/make-reaction
+           #(let [v (if @choose-a @a @b)]
+              (if @fail? (throw (ex-info "boom" {})) v)))]
+    (reset! fail? true)
+    (is (thrown? Exception (reset! choose-a false)))
+    (is (= 1 (count @(:watches a))))
+    (is (= 1 (count @(:watches b))))
+    (reset! fail? false)
+    (reset! b 3)
+    (is (= 3 @r))
+    (is (empty? @(:watches a)))
+    (is (= 1 (count @(:watches b))))))
+
+
+(deftest explicit-dispose-runs-hooks-once-and-keeps-last-value
+  (let [source (atom 1) r (r/make-reaction #(inc @source))
+        seen (clojure.core/atom [])]
+    (r/add-on-dispose! r #(swap! seen conj :first))
+    (r/add-on-dispose! r #(swap! seen conj :second))
+    (r/dispose! r)
+    (r/dispose! r)
+    (is (= [:first :second] @seen))
+    (is (r/disposed? r))
+    (is (empty? @(:watches source)))
+    (reset! source 5)
+    (is (= 2 @r))))
+
+(deftest disposed-auto-reaction-reports-its-state
+  (let [source (atom 1)
+        r (r/make-reaction #(inc @source) {:auto-dispose? true})
+        w (fn [_])]
+    (binding [r/*current-watcher* w] @r)
+    (r/unwatch! r w)
+    (is (r/disposed? r))
+    (is (= 2 @r))))
+
+(deftest diamond-reaction-computes-once-from-consistent-inputs
+  ;; x and y both derive from n; sum reads both. A change to n must not run sum
+  ;; with a new x and an old y.
+  (let [n (atom 1)
+        x (reaction @n)
+        y (reaction (* 10 @n))
+        seen (clojure.core/atom [])
+        sum (reaction (let [a @x b @y]
+                        (swap! seen conj [a b])
+                        (+ a b)))]
+    (reset! seen [])
+    (reset! n 2)
+    (is (= [[2 20]] @seen) "sum recomputes once, never from [2 10]")
+    (is (= 22 @sum))))
+
+(deftest diamond-reaction-never-sees-a-broken-invariant
+  (let [db (atom {:items [1 2 3] :idx 2})
+        items (reaction (:items @db))
+        idx (reaction (:idx @db))
+        current (reaction (nth @items @idx))]
+    (is (= 3 @current))
+    (reset! db {:items [9] :idx 0})
+    (is (= 9 @current))))
+
+(deftest watchers-run-once-after-the-graph-is-stable
+  (let [n (atom 1)
+        x (reaction @n)
+        y (reaction (* 10 @n))
+        sum (reaction (+ @x @y))
+        seen (clojure.core/atom [])
+        w (fn [_] (swap! seen conj [@x @y @sum]))]
+    (binding [r/*current-watcher* w] @x @y @sum)
+    (reset! n 2)
+    (is (= [[2 20 22]] @seen)
+        "a watcher on several cells of one change runs once, seeing settled values")))
+
+(deftest unchanged-intermediate-reaction-skips-downstream-work
+  (let [n (atom 1)
+        runs (clojure.core/atom 0)
+        parity (reaction (mod @n 2))
+        label (reaction (swap! runs inc) (str @parity))
+        fired (clojure.core/atom 0)]
+    (binding [r/*current-watcher* (fn [_] (swap! fired inc))] @label)
+    (reset! n 3)
+    (is (= 1 @runs))
+    (is (zero? @fired))
+    (reset! n 4)
+    (is (= 2 @runs))
+    (is (= 1 @fired))
+    (is (= "0" @label))))
+
+(deftest failed-reaction-retries-on-next-read
+  (let [n (atom 1)
+        fail? (clojure.core/atom false)
+        r (reaction (if @fail? (throw (ex-info "boom" {})) @n))]
+    (reset! fail? true)
+    (is (thrown? Exception (reset! n 2)))
+    (reset! fail? false)
+    (is (= 2 @r) "a reaction left dirty by a failure recomputes when read")))
+
+(deftest a-watcher-that-writes-starts-its-own-propagation
+  (let [a (atom 1)
+        b (atom 0)
+        doubled (reaction (* 2 @b))]
+    (binding [r/*current-watcher* (fn [_] (reset! b @a))] @a)
+    (reset! a 5)
+    (is (= 10 @doubled))))

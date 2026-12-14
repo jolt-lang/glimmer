@@ -91,7 +91,9 @@ All in `glimmer.ratom`, all read with `@`:
   Reads return `(get-in @src path)`; writes go back through `assoc-in`.
 - **`(reaction expr)`** — a read-only derived cell. `expr` runs immediately and
   again whenever a reactive cell it derefs changes. Other components subscribe
-  by reading it with `@` during render.
+  by reading it with `@` during render. A change reaches reactions glitch-free:
+  each one updates after its inputs, once per change, and watchers such as
+  component re-renders run after every reaction has settled.
 
 ```clojure
 (let [state   (atom {:count 0 :name "x"})
@@ -167,7 +169,7 @@ durable atom that persists every mutation to a database:
       v))
   (-add-watch! [_ w] (swap! watches conj w))
   (-remove-watch! [_ w] (swap! watches disj w))
-  (-notify-watches! [this] (doseq [w @watches] (w this))))
+  (-notify-watches! [this] (r/notify-watchers! this watches)))
 ```
 
 A backend cell is a drop-in replacement: `@`, `reset!`, `swap!`, `cursor` and
@@ -177,7 +179,85 @@ The protocol contract is small: `-value` reads the current value without
 registering a watcher; `-reset!` writes the value, notifies watchers only when
 it changes, and returns it; `-add-watch!`/`-remove-watch!` manage watcher fns
 (each receives the firing cell); `-notify-watches!` fires them. Read-only cells
-(reactions) signal by throwing from `-reset!`.
+(reactions) signal by throwing from `-reset!`. To keep reactions glitch-free, a
+custom cell should implement `-notify-watches!` as
+`(r/notify-watchers! this watches)`, and wrap a write that notifies several
+cells in `(r/batch f)`. A cell that calls its watchers directly still works,
+but each reaction watching it settles on its own, so a reaction reading two
+cells changed by one write can compute from a mix of old and new values.
+
+## re-frame events and subscriptions
+
+The optional `glimmer.re-frame` namespace provides re-frame's unidirectional
+state flow on top of the same reactive cells. Require it only in applications
+that use this layer:
+
+```clojure
+(ns myapp
+  (:require [glimmer.core :as ui]
+            [glimmer.re-frame :as rf]
+            [glimmer-gtk.core]))
+
+(rf/reg-event-db :initialize (fn [_ _] {:count 0}))
+(rf/reg-event-db :inc (fn [db _] (update db :count inc)))
+(rf/reg-sub :count (fn [db _] (:count db)))
+
+(defn counter []
+  [:vbox {:spacing 12}
+   [:label {:label (str "Count: " @(rf/subscribe [:count]))}]
+   [:button {:label "+ 1" :on-click #(rf/dispatch [:inc])}]])
+
+(defn -main [& _]
+  (rf/dispatch-sync [:initialize])
+  (ui/run counter :title "counter" :width 320 :height 160))
+```
+
+`dispatch` queues events FIFO. A scheduled turn handles the events present at
+the start of that turn; events dispatched by their handlers wait for the next
+turn, yielding to the UI loop between batches. With no backend scheduler, as in
+headless tests, the queue drains inline, and an event dispatched inside a
+handler still runs only after that handler has finished. `dispatch-sync` handles immediately and
+is useful for initialization and tests, but cannot run inside another handler.
+
+Event handlers come in three forms: `reg-event-db` takes `(db event)` and returns
+a new db, `reg-event-fx` takes `(coeffects event)` and returns effects, and
+`reg-event-ctx` transforms the whole interceptor context. Built-in effects are
+`:db`, `:dispatch`, `:dispatch-n`, and `:fx`; the `:db` effect runs before all
+other effects. Register application effects with `reg-fx` and inject coeffects
+with `reg-cofx` plus `inject-cofx`.
+
+Subscriptions are Glimmer reactions. Equal live query vectors share one cached
+reaction, and a derived result that stays equal does not notify downstream
+consumers. `reg-sub` supports the familiar input forms:
+
+```clojure
+(rf/reg-sub :count (fn [db _] (:count db)))
+(rf/reg-sub :doubled :<- [:count] :-> #(* 2 %))
+(rf/reg-sub :scaled :<- [:count] :=> (fn [count factor]
+                                       (* count factor)))
+
+@(rf/subscribe [:scaled 3]) ; => 3 when count is 1
+```
+
+An input function may return one signal, a sequential collection, or a map.
+It is called as `(f query-v dynamic-v)`, as in re-frame, with `dynamic-v`
+always nil; a one-argument `(fn [[_ id]] ...)` written for ClojureScript also
+works. Multiple `:<-` inputs arrive as a vector, `:->` drops the query
+argument, and `:=>` spreads query parameters after the input value.
+
+Updates are glitch-free. When app-db changes, every affected subscription is
+brought up to date with its inputs updated first, so a query that combines two
+inputs derived from the same db never computes from one new value and one old
+one, and computes once per change. Components re-render only after the whole
+graph has settled.
+
+A component owns its subscription lifetime: mounting derefs the query and
+unmounting removes its watch. Removing the last consumer disposes the query,
+recursively detaches upstream subscriptions, and evicts their cache entries. A
+subscription held outside a component has no such owner and stays cached until
+`clear-subscription-cache!`. Call that function after replacing subscription
+handlers during hot reload; `clear-sub` changes registrations without clearing
+live values.
 
 ## Hiccup
 
@@ -300,7 +380,7 @@ gone and only the subscriptions remain. Roots a backend mounts itself with
 
 ## Architecture
 
-Three namespaces:
+The rendering core has three namespaces:
 
 - **`glimmer.ratom`** — reactive cells and auto-dependency tracking, behind the
   `IReactiveCell` protocol (so backends can be swapped in). While a component
@@ -315,6 +395,13 @@ Three namespaces:
 The reactive model is a port of the one in
 [mr-clean](https://github.com/clojure-ic/mr-clean).
 
+The opt-in event layer adds `glimmer.re-frame` as its public facade, with
+`glimmer.re-frame.db`, `.interceptor`, `.events`, and `.subs` providing the
+reactive app db, interceptor engine, FIFO event router/effects, and cached
+subscription graph. Its event and subscription mechanics are adapted from
+[re-frame](https://github.com/day8/re-frame), using Glimmer reactions and the
+backend scheduler rather than another reactive or rendering runtime.
+
 ## Live development
 
 While an app runs you can mutate a `defonce` reactive cell from the REPL and the
@@ -325,10 +412,10 @@ does not. A reload queued before the app exits does not touch a later run.
 
 ## Status
 
-Early. The reactive core (`atom`/`cursor`/`reaction`), the component model and
-the reconciler (positional, keyed, mount/unmount, subscription teardown) are
-covered by the headless test suite; the GTK pipeline is exercised by the smoke
-tests in glimmer-gtk.
+Early. The reactive core (`atom`/`cursor`/`reaction`), the component model,
+the reconciler (positional, keyed, mount/unmount, subscription teardown), and
+the opt-in re-frame event/subscription layer are covered by the headless test
+suite; the GTK pipeline is exercised by the smoke tests in glimmer-gtk.
 
 ## Releasing
 

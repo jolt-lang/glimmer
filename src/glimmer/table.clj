@@ -37,9 +37,14 @@
 (defn- notify!
   "Tell the cell's listeners, then its watchers, that ks changed."
   [cell listeners ks]
+  ;; One batch for the whole cascade: views and aggregates over this cell update
+  ;; through listeners inside it, so a reaction reading several of them settles
+  ;; once, after all of them changed.
   (when (seq ks)
-    (doseq [f (clojure.core/deref listeners)] (f ks))
-    (r/-notify-watches! cell)))
+    (r/batch
+     (fn []
+       (doseq [f (clojure.core/deref listeners)] (f ks))
+       (r/-notify-watches! cell)))))
 
 (defn- changed-keys
   "The keys whose rows differ between maps a and b."
@@ -68,8 +73,7 @@
       v))
   (-add-watch! [_ w] (swap-vals! watches conj w) nil)
   (-remove-watch! [_ w] (swap-vals! watches disj w) nil)
-  (-notify-watches! [this]
-    (doseq [w (clojure.core/deref watches)] (w this)))
+  (-notify-watches! [this] (r/notify-watchers! this watches))
   r/IAtomicSwap
   (-swap! [this f]
     (let [[old new] (swap-vals! state f)]
@@ -109,8 +113,7 @@
   (-reset! [this _] (read-only this))
   (-add-watch! [_ w] (swap-vals! watches conj w) nil)
   (-remove-watch! [_ w] (swap-vals! watches disj w) nil)
-  (-notify-watches! [this]
-    (doseq [w (clojure.core/deref watches)] (w this)))
+  (-notify-watches! [this] (r/notify-watchers! this watches))
   r/IAtomicSwap
   (-swap! [this _] (read-only this))
   IChanges
@@ -159,8 +162,7 @@
   (-reset! [this _] (read-only this))
   (-add-watch! [_ w] (swap-vals! watches conj w) nil)
   (-remove-watch! [_ w] (swap-vals! watches disj w) nil)
-  (-notify-watches! [this]
-    (doseq [w (clojure.core/deref watches)] (w this)))
+  (-notify-watches! [this] (r/notify-watchers! this watches))
   r/IAtomicSwap
   (-swap! [this _] (read-only this))
   IChanges
