@@ -70,7 +70,8 @@
                 (do (warn! "no cofx handler registered for" id)
                     context))))))
 
-(reg-cofx :db #(assoc % :db @db/app-db))
+(def initial-db-coeffect (fn [coeffects] (assoc coeffects :db @db/app-db)))
+(reg-cofx :db initial-db-coeffect)
 (def inject-db (inject-cofx :db))
 
 (declare dispatch)
@@ -176,7 +177,10 @@
       (catch Exception error
         (throw (plain-error error :do-fx :after event-v))))))
 
-(defn handle [event-v]
+(defn- original-db-coeffect? []
+  (identical? initial-db-coeffect (get-handler :cofx :db)))
+
+(defn- handle* [event-v allow-fast-path?]
   (when-not (and (vector? event-v) (seq event-v))
     (throw (ex-info "dispatch requires a non-empty event vector" {:event event-v})))
   (let [event-id (first event-v)]
@@ -186,16 +190,22 @@
                         {:current-event *handling* :event event-v}))
         (binding [*handling* event-v]
           (let [{::keys [plain-handler handler-kind]} (meta interceptors)]
-            (if plain-handler
+            (if (and allow-fast-path? plain-handler (original-db-coeffect?))
               (execute-plain! handler-kind plain-handler event-v)
               (i/execute event-v interceptors)))))
       nil)))
+
+(defn handle [event-v]
+  (handle* event-v false))
+
+(defn- dispatch-event! [event-v]
+  (handle* event-v true))
 
 (declare schedule-pending!)
 
 (defn dispatch-sync [event-v]
   (try
-    (handle event-v)
+    (dispatch-event! event-v)
     (finally
       ;; Events the handler dispatched were queued without scheduling a drain,
       ;; so that they run after this handler finishes rather than inside it.
@@ -248,7 +258,7 @@
   (let [[batch _] (swap-vals! event-queue (constantly []))]
     (try
       (doseq [event batch]
-        (handle event))
+        (dispatch-event! event))
       (catch Throwable error
         (purge-event-queue)
         (throw error))

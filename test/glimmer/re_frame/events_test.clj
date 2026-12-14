@@ -183,3 +183,47 @@
            (select-keys (ex-data plain-error) [:interceptor :direction :event-v])))
     (is (identical? cause (ex-cause plain-error)))
     (is (identical? cause (ex-cause general-error)))))
+
+
+(deftest replacing-db-coeffect-applies-to-plain-handlers
+  (events/reg-cofx :db #(assoc % :db {:replacement true} :extra 42))
+  (events/reg-event-db ::db-event (fn [db _] {:received db}))
+  (events/reg-event-fx ::fx-event
+                       (fn [cofx _]
+                         {:db {:received (:db cofx) :extra (:extra cofx)}}))
+  (dispatch-sync [::db-event])
+  (is (= {:replacement true} (:received @db/app-db)))
+  (dispatch-sync [::fx-event])
+  (is (= {:received {:replacement true} :extra 42} @db/app-db)))
+
+(deftest clearing-db-coeffect-applies-to-plain-handlers
+  (let [warnings (atom [])]
+    (events/clear-cofx :db)
+    (events/reg-event-fx ::event
+                         (fn [cofx _]
+                           {:db {:db-present? (contains? cofx :db)}}))
+    (with-redefs [events/warn! #(swap! warnings conj (vec %&))]
+      (dispatch-sync [::event]))
+    (is (= {:db-present? false} @db/app-db))
+    (is (= 1 (count @warnings)))))
+
+(deftest throwing-db-coeffect-replacement-uses-general-error-path
+  (let [cause (ex-info "replacement failed" {})]
+    (events/reg-cofx :db (fn [_] (throw cause)))
+    (events/reg-event-db ::event (fn [db _] db))
+    (let [error (try (dispatch-sync [::event]) nil (catch Exception e e))]
+      (is (= :coeffects (:interceptor (ex-data error))))
+      (is (= :before (:direction (ex-data error))))
+      (is (identical? cause (ex-cause error))))))
+
+(deftest handle-returns-general-context-for-plain-events
+  (events/reg-event-db ::plain (fn [db _] (assoc db :n 1)))
+  (let [context (events/handle [::plain])]
+    (is (= {:n 1} (i/get-effect context :db)))
+    (is (= [::plain] (i/get-coeffect context :event)))
+    (is (= [::plain] (i/get-coeffect context :original-event)))
+    (is (contains? (i/get-coeffect context) :db))
+    (is (= [:coeffects :do-fx :db-handler]
+           (map :id (take 3 (:stack context)))))
+    (is (= 6 (count (:stack context))))
+    (is (empty? (:queue context)))))
