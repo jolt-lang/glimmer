@@ -8,6 +8,12 @@ Dates are those of each tagged commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- A reaction read on one thread while another writes its source no longer ends
+  up on the older value. A run of the body whose inputs changed underneath it is
+  thrown away and run again.
+
 ## [0.2.3] - 2026-12-14
 
 ### Added
