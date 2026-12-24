@@ -427,3 +427,44 @@
     (reset! (:status x) :check)
     (r/notify-watchers! x (:watches x))
     (is (= [7] @z))))
+
+(deftest an-input-recomputed-inside-a-body-reaches-other-runs-of-it
+  ;; Two threads run z's body. One has read the old x and is held there. The
+  ;; other finds x marked, recomputes it from inside z's body, and lets the first
+  ;; finish. The first run is out of date and must not be stored as current.
+  (let [source (clojure.core/atom 1)
+        c (atom 0)
+        role (clojure.core/atom {})
+        read-old (promise)
+        release (promise)
+        slow-done (promise)
+        x (reaction @source)
+        z (reaction
+            (let [_ @c
+                  v @x]
+              (case (get @role (Thread/currentThread))
+                :slow (when-not (realized? read-old)
+                        (deliver read-old true)
+                        (deref release 5000 nil))
+                :fast (when-not (realized? release)
+                        (deliver release true)
+                        (deref slow-done 5000 nil))
+                nil)
+              v))
+        marked (promise)
+        slow (future (deref marked 5000 nil)
+                     (swap! role assoc (Thread/currentThread) :slow)
+                     @z
+                     (deliver slow-done true))]
+    (r/batch
+      (fn []
+        (reset! c 1)
+        (deliver marked true)
+        (is (true? (deref read-old 5000 :timeout)))
+        (reset! source 2)
+        (reset! (:status x) :dirty)        ; marked, but z not told yet
+        (swap! role assoc (Thread/currentThread) :fast)
+        @z))
+    (deref slow 5000 nil)
+    (is (= 2 @x))
+    (is (= 2 @z))))
