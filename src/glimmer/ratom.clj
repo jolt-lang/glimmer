@@ -486,14 +486,15 @@
           (trigger cell))))))
 
 (defn- commit!
-  "Store the outcome of a run of r's body that began at revision started, when
-  nothing has moved since. Returns {:old value :dropped cells}, or nil when the
-  run is out of date; its cells are then kept as dependencies, since the run
-  watched them, for the next stored result to drop."
-  [r started cells {:keys [value error]}]
+  "Store the outcome of a run of r's body when r is still at revision expected:
+  the one the run began at, plus the marks it made itself. Returns
+  {:old value :dropped cells}, or nil when the run is out of date; its cells are
+  then kept as dependencies, since the run watched them, for the next stored
+  result to drop."
+  [r expected cells {:keys [value error]}]
   (locking (:lock r)
     (let [deps (host-deref (:deps r))]
-      (if (not= started (host-deref (:revision r)))
+      (if (not= expected (host-deref (:revision r)))
         (do (host-reset! (:deps r) (into deps cells))
             nil)
         (let [old (host-deref (:state r))
@@ -504,19 +505,24 @@
           (host-reset! (:status r) (if error :dirty :clean))
           {:old old :dropped (remove retained deps)})))))
 
+;; How many times the reaction body running on this thread has marked itself.
+(def ^:dynamic ^:private *own-marks* nil)
+
 (defn- run-body
   "Run r's body under its trigger, so every reactive it derefs registers that
-  stable fn as a watcher. Returns [cells outcome], outcome {:value v} or
-  {:error e}. The reads are r's own dependencies; they are not reported to an
+  stable fn as a watcher. Returns [cells own-marks outcome], outcome {:value v}
+  or {:error e}. The reads are r's own dependencies; they are not reported to an
   enclosing capture, which sees r itself when r is dereffed."
   [r]
   (let [{:keys [cells record]} (dependency-capture nil)
+        own-marks (clojure.core/atom 0)
         outcome (try
                   {:value (binding [*current-watcher* (host-deref (:trigger r))
+                                    *own-marks* own-marks
                                     *on-deref* record]
                             ((:f r)))}
                   (catch Throwable e {:error e}))]
-    [(host-deref cells) outcome]))
+    [(host-deref cells) (host-deref own-marks) outcome]))
 
 (defn- recompute!
   "Run r's body and store its value, running it again when another thread
@@ -527,8 +533,8 @@
     (if (disposed? r)
       (host-reset! (:status r) :clean)
       (let [started (current-revision r)
-            [cells outcome] (run-body r)]
-        (if-let [{:keys [old dropped]} (commit! r started cells outcome)]
+            [cells own-marks outcome] (run-body r)]
+        (if-let [{:keys [old dropped]} (commit! r (+ started own-marks) cells outcome)]
           (do (detach! r dropped)
               (when-let [error (:error outcome)] (throw error))
               (when (not= old (:value outcome))
@@ -551,10 +557,12 @@
                   ;; Raise the status, never lower it: :clean < :check < :dirty.
                   (when (or (identical? :dirty level) (identical? :clean old))
                     (host-reset! status level))
-                  ;; A body that writes a cell it reads marks itself. That run
-                  ;; still counts, or it would repeat forever.
-                  (when-not (identical? *current-watcher* (host-deref (:trigger r)))
-                    (bump! r))
+                  (bump! r)
+                  ;; A body that writes a cell it reads, or recomputes an input,
+                  ;; marks itself. That run still counts, or it would repeat
+                  ;; forever, but any other thread's run of the body doesn't.
+                  (when (identical? *current-watcher* (host-deref (:trigger r)))
+                    (host-swap! *own-marks* inc))
                   old))]
       ;; A reaction already brought up to date in this batch is queued again.
       (when (or (not seen?) (identical? :clean old))
