@@ -8,6 +8,10 @@ Dates are those of each tagged commit.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-24
+
+The v0.2.4 tag has the same code but no GitHub release.
+
 ### Fixed
 
 - A reaction read on one thread while another writes its source no longer ends
