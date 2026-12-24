@@ -361,3 +361,69 @@
     (r/dispose! r)
     (is (= #{:outer :inner :after} (set @seen)))
     (is (= 3 (count @seen)))))
+
+;; --- reactions read on one thread while another writes ------------------------
+
+(deftest a-slow-reader-does-not-overwrite-a-newer-value
+  (let [marked (promise)
+        reading (promise)
+        release (promise)
+        parked? (clojure.core/atom false)
+        a (atom 0)
+        doubled (reaction
+                  (let [v @a]
+                    ;; hold the reader here, after it has read a = 1
+                    (when (and (= v 1) (compare-and-set! parked? false true))
+                      (deliver reading true)
+                      (deref release 5000 nil))
+                    (* 2 v)))
+        reader (future (deref marked 5000 nil) @doubled)]
+    (r/batch (fn []
+               (reset! a 1)
+               (deliver marked true)
+               (is (true? (deref reading 5000 :timeout)))))
+    (reset! a 2)
+    (is (= 4 @doubled) "the writer does not wait for the reader")
+    (deliver release true)
+    (is (= 4 (deref reader 5000 :timeout)))
+    (is (= 4 @doubled))))
+
+(deftest a-body-that-writes-its-own-input-still-settles
+  (let [a (atom 0)
+        r (reaction (let [v @a] (when (< v 3) (reset! a 3)) v))]
+    (is (= 0 @r))
+    (reset! a 5)
+    (is (= 5 @r))))
+
+(deftest reactions-settle-on-the-last-write-under-concurrent-reads
+  ;; A chain, a diamond and a dependency that comes and goes, with two writers
+  ;; and two readers. Whatever the interleaving, the end state must be current.
+  (dotimes [_ 100]
+    (let [a (atom 0)
+          b (atom 0)
+          x (reaction (let [v @a] (reduce + (range 10)) (* 2 v)))
+          y (reaction (if (even? @a) (+ 1 @b) -1))
+          z (reaction [@x @y])
+          done? (volatile! false)
+          readers (doall (for [cell [x z]]
+                           (future (while (not @done?) @cell))))
+          writers (doall (for [cell [a b]]
+                           (future (dotimes [_ 50] (swap! cell inc)))))]
+      (run! deref writers)
+      (vreset! done? true)
+      (run! deref readers)
+      (is (= [100 51] @z))
+      (swap! b inc)
+      (is (= [100 52] @z) "still subscribed to the conditional input"))))
+
+(deftest a-change-is-not-mistaken-for-a-possible-change
+  ;; x has stored a new value, and before it notifies, another thread marks it
+  ;; again. z must still take the notification as a change: x's next run gives
+  ;; the same value and notifies nobody.
+  (let [a (atom 1)
+        x (reaction (* 2 @a))
+        z (reaction [@x])]
+    (reset! (:state x) 7)
+    (reset! (:status x) :check)
+    (r/notify-watchers! x (:watches x))
+    (is (= [7] @z))))
